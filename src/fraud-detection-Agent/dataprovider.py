@@ -1,4 +1,5 @@
 import sys
+import os
 from confluent_kafka import Consumer, KafkaError
 from google.protobuf.json_format import MessageToJson
 
@@ -20,7 +21,7 @@ def fetch_all_orders():
     # 'localhost:9092' assumes you are running this script on your host machine 
     # outside of the Docker network. Docker-compose exposes port 9092 to your host.
     conf = {
-        'bootstrap.servers': 'localhost:9092',
+        'bootstrap.servers': os.environ.get("KAFKA_BROKER", ... ),
         'group.id': 'order-history-reader',   # Consumer group ID
         'auto.offset.reset': 'earliest',      # 'earliest' forces it to read from the very beginning of time
         'enable.auto.commit': False           # Don't commit offsets, so we can re-read if we restart the script
