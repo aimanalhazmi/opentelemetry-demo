@@ -773,6 +773,7 @@ services:
     logging: *logging
 
   # OpenSearch
+
   opensearch:
     image: ${IMAGE_NAME}:${DEMO_VERSION}-opensearch
     container_name: opensearch
@@ -813,3 +814,5 @@ services:
       timeout: 10s
       retries: 10
     logging: *logging
+  
+

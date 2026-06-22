@@ -987,3 +987,14 @@ services:
       timeout: 10s
       retries: 10
     logging: *logging
+
+ # Fraud Detection Agent
+  fraud-detection-agent:
+    image: fraud-detection-agent:latest
+    build:
+      context: ./fraud-detection-agent
+    environment:
+      - KAFKA_BROKER=kafka:9092
+    depends_on:
+      kafka:
+        condition: service_started
