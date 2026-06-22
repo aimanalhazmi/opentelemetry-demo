@@ -992,7 +992,8 @@ services:
   fraud-detection-agent:
     image: fraud-detection-agent:latest
     build:
-      context: ./fraud-detection-agent
+      context: ./src/fraud-detection-agent
+    restart: on-failure
     environment:
       - KAFKA_BROKER=kafka:9092
     depends_on:
