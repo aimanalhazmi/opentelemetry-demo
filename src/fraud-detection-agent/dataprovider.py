@@ -1,5 +1,6 @@
 import sys
 import os
+import time
 from confluent_kafka import Consumer, KafkaError
 from google.protobuf.json_format import MessageToJson
 
@@ -7,8 +8,8 @@ from google.protobuf.json_format import MessageToJson
 try:
     import demo_pb2
 except ImportError:
-    print("Error: Could not import demo_pb2.py.")
-    print("Please run the 'python -m grpc_tools.protoc...' command first!")
+    print("Error: Could not import demo_pb2.py.", flush=True)
+    print("Please run the 'python -m grpc_tools.protoc...' command first!", flush=True)
     sys.exit(1)
 
 def fetch_all_orders():
@@ -18,10 +19,12 @@ def fetch_all_orders():
     """
     
     # Configure the Kafka Consumer
-    # 'localhost:9092' assumes you are running this script on your host machine 
-    # outside of the Docker network. Docker-compose exposes port 9092 to your host.
+    # We use an environment variable so Docker Compose can inject the broker address.
+    # Fallback is "kafka:9092" for the internal Docker network.
+    kafka_broker = os.environ.get("KAFKA_BROKER", "kafka:9092")
+    
     conf = {
-        'bootstrap.servers': os.environ.get("KAFKA_BROKER", ... ),
+        'bootstrap.servers': kafka_broker,
         'group.id': 'order-history-reader',   # Consumer group ID
         'auto.offset.reset': 'earliest',      # 'earliest' forces it to read from the very beginning of time
         'enable.auto.commit': False           # Don't commit offsets, so we can re-read if we restart the script
@@ -30,10 +33,12 @@ def fetch_all_orders():
     consumer = Consumer(conf)
     consumer.subscribe(['orders'])
     
-    print("Connecting to Kafka and fetching all processed orders...")
-    print("Press Ctrl+C to stop.\n")
+    print(f"Connecting to Kafka broker at {kafka_broker} and fetching all processed orders...", flush=True)
+    print("Press Ctrl+C to stop.\n", flush=True)
+    print("Working ...")
     
     try:
+            
         while True:
             # Poll for new messages
             msg = consumer.poll(timeout=1.0)
@@ -45,9 +50,12 @@ def fetch_all_orders():
                 if msg.error().code() == KafkaError._PARTITION_EOF:
                     # Reached the end of the topic history, but keep listening for new ones
                     continue
+                elif msg.error().code() == KafkaError.UNKNOWN_TOPIC_OR_PART:
+                    print("Waiting for 'orders' topic to be created...", flush=True)
+                    time.sleep(3)
+                    continue
                 else:
-                    print(f"Kafka Error: {msg.error()}")
-                    break
+                    print(f"Kafka Error: {msg.error()}", flush=True)
             
             # 1. Get the raw binary payload
             raw_bytes = msg.value()
@@ -62,17 +70,17 @@ def fetch_all_orders():
                 # 4. Convert the Protobuf object into a clean, formatted JSON string
                 order_json = MessageToJson(order_result, preserving_proto_field_name=True, indent=2)
                 
-                print("-" * 50)
-                print(f"ORDER RECEIVED (Offset: {msg.offset()})")
-                print("-" * 50)
-                print(order_json)
-                print("\n")
+                print("-" * 50, flush=True)
+                print(f"ORDER RECEIVED (Offset: {msg.offset()})", flush=True)
+                print("-" * 50, flush=True)
+                print(order_json, flush=True)
+                print("\n", flush=True)
                 
             except Exception as e:
-                print(f"Failed to decode message at offset {msg.offset()}: {e}")
+                print(f"Failed to decode message at offset {msg.offset()}: {e}", flush=True)
 
     except KeyboardInterrupt:
-        print("\nStopping consumer...")
+        print("\nStopping consumer...", flush=True)
     finally:
         # Close down consumer to commit final offsets.
         consumer.close()
