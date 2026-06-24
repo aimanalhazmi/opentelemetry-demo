@@ -39,7 +39,7 @@ def fetch_checkout_traces(target_order_id):
         duration = span['duration']
         processID = processmap[span['processID']]
         starttime = span['startTime']
-        
+#lalal
         # Filters through the tags and keeps the ones defined in KEEP_PREFIXES and KEEP_EXACT
         tags = span['tags']
         clean_tags = {}
