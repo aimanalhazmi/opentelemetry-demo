@@ -4,13 +4,17 @@ import requests
 from datetime import datetime
 
 def fetch_checkout_traces(target_order_id):
+    """
+    Fetches the trace from Jaeger based on a target-order-ID.
+    Strips away boilerplate and keeps vital Information. 
+    """
     jaeger_base_url = os.environ.get("JAEGER_API_URL", "http://localhost:8080")
-    
+
     print("=" * 60)
     print(f"Fetching ordering trace")
     print("=" * 60)
 
-
+    # GET Request to Jaeger
     try:
         services_resp = requests.get(f"{jaeger_base_url}/jaeger/ui/api/traces?service=checkout&app.order.id={target_order_id}&limit=1", timeout=5)
         services_resp.raise_for_status()
@@ -23,7 +27,7 @@ def fetch_checkout_traces(target_order_id):
     KEEP_EXACT = ('http.response.status_code', 'error', 'user_agent.original')
     FLATTENED_TRACE = ""
 
-    # Create a mapping for the process list
+    # Creates a mapping for the process to Service 
     processmap = {}
     for key in services[0]['processes'].keys():
         processmap[key]=services[0]['processes'][key]['serviceName']
@@ -31,12 +35,12 @@ def fetch_checkout_traces(target_order_id):
     # Filtering for relevant information
     for span in services[0]['spans']:
         #logs = None if span['logs']==None else span['logs'] # For now disregard logs as its too bloated and doesnt offer much value
-
         operation_name = span['operationName']                                      
         duration = span['duration']
         processID = processmap[span['processID']]
         starttime = span['startTime']
         
+        # Filters through the tags and keeps the ones defined in KEEP_PREFIXES and KEEP_EXACT
         tags = span['tags']
         clean_tags = {}
         for tag in tags:
@@ -45,7 +49,8 @@ def fetch_checkout_traces(target_order_id):
             if (key.startswith(KEEP_PREFIXES) or key in KEEP_EXACT )and value!='':
                 clean_key = key.replace('app.', '').replace('http.response.', '')
                 clean_tags[clean_key] = value
-        
+
+        # Aggregates to a whole String to return
         FLATTENED_TRACE+= f"[{processID}]:{operation_name} | started: {starttime}, took: {int(duration/1000)}ms | Details: {clean_tags} \n"
     return FLATTENED_TRACE
 
