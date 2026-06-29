@@ -4,19 +4,19 @@ import time
 from confluent_kafka import Consumer, KafkaError
 from google.protobuf.json_format import MessageToJson
 
-# Import the generated Protobuf class (Make sure you ran the protoc command first!)
-try:
-    import demo_pb2
-except ImportError:
-    print("Error: Could not import demo_pb2.py.", flush=True)
-    print("Please run the 'python -m grpc_tools.protoc...' command first!", flush=True)
-    sys.exit(1)
 
 def fetch_all_orders():
     """
     Connects to Kafka, fetches all historical messages from the 'orders' topic,
     and decodes them from Protobuf into readable JSON.
     """
+    try:
+        import demo_pb2
+    except ImportError:
+        print("Error: Could not import demo_pb2.py.", flush=True)
+        print("Please run the 'python -m grpc_tools.protoc...' command first!", flush=True)
+        sys.exit(1)
+
     # Configuration of Kafka Consumer
     kafka_broker = os.environ.get("KAFKA_BROKER", "kafka:9092")
     conf = {
@@ -33,7 +33,7 @@ def fetch_all_orders():
     try:
             
         while True:
-            # Poll for new messages
+            print("...")
             msg = consumer.poll(timeout=1.0)
             
             if msg is None:
@@ -62,12 +62,14 @@ def fetch_all_orders():
                 
                 # Convert the Protobuf object into a clean, formatted JSON string
                 order_json = MessageToJson(order_result, preserving_proto_field_name=True, indent=2)
-                
-                print("-" * 50, flush=True)
-                print(f"ORDER RECEIVED (Offset: {msg.offset()})", flush=True)
-                print("-" * 50, flush=True)
-                print(order_json, flush=True)
-                print("\n", flush=True)
+                tracking_id = None
+                print(order_json)
+                # print("-" * 50, flush=True)
+                # print(f"ORDER RECEIVED (Offset: {msg.offset()})", flush=True)
+                # print("-" * 50, flush=True)
+                # print(order_json, flush=True)
+                # print("\n", flush=True)
+                return order_json, tracking_id
                 
             except Exception as e:
                 print(f"Failed to decode message at offset {msg.offset()}: {e}", flush=True)
