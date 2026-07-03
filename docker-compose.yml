@@ -991,11 +991,15 @@ services:
  # Fraud Detection Agent
   fraud-detection-agent:
     image: fraud-detection-agent:latest
+    env_file:
+      - .env.LLM_baseline
+
     build:
       context: ./src/fraud-detection-agent
     restart: on-failure
     environment:
       - KAFKA_BROKER=kafka:9092
+      - JAEGER_API_URL=http://jaeger:16686
     depends_on:
       kafka:
         condition: service_started

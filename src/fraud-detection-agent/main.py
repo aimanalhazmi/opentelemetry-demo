@@ -11,18 +11,25 @@ import time
 import sys
 import concurrent.futures
 
-
-
-
-def process_single_order(order_details, order_id):    
-    try:
+def process_single_order(order_details, trace_id):    
+    try: 
         # Fetch traces from Jaeger
-        traces = fetch_checkout_traces(order_id)
+        traces = fetch_checkout_traces(trace_id)
+        if traces == None:
+            print("Traces not found")
         # Call the Gemini Agent
         decision = call_agent(traces, order_details)
         return decision
     except Exception as e:
-        print(f"[{order_id}] ❌ Error processing order: {e}", flush=True)
+        print(f"[{trace_id}] ❌ Error processing order: {e}", flush=True)
+
+def return_llm_decision(future):
+    result = future.result()
+    if result["status"] == "SUCCESS":
+            print(result)
+    else:
+        print(result['message'], flush=True)
+        
 
 def main():
     ####### Kafka Consumer Configuration #######
@@ -39,13 +46,14 @@ def main():
 
     
     print(f"Connecting to Kafka broker at {kafka_broker} and listening for orders...", flush=True)
-
+    
     ####### MAIN LOOP #######
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
         try:
             while True:
-                msg = consumer.poll(timeout=1.0)
+                msg = consumer.poll(timeout=10.0)
                 if msg is None:
+                    time.sleep(1)
                     continue
                 ####### Kafka Messages Error Handling #######
                 if msg.error():
@@ -66,14 +74,18 @@ def main():
                 
                 try:
                     order_result.ParseFromString(raw_bytes)
-                    print(order_result)
                     order_dict = MessageToDict(order_result, preserving_proto_field_name=True)
-                    order_id = order_dict.get("order", {}).get("order_id", "UNKNOWN_ID")
-                    executor.submit(process_single_order, order_dict, order_id)
+                    print(msg.headers())
+                    headers = msg.headers()
+                    for (a,b) in headers:
+                        if a=='traceparent':
+                            trace = b.decode('utf-8').split('-')
+                            trace_id = trace[1]
+                    result = executor.submit(process_single_order, order_dict, trace_id)
+                    result.add_done_callback(return_llm_decision)
                     
                 except Exception as e:
                     print(f"Error in Message decrypting or in Thread Handover {msg.offset()}: {e}", flush=True)
-                ####### Extract and decode the Protobuf message and handover to Thread #######
                 
         except KeyboardInterrupt:
             print("\nShutting down gracefully...", flush=True)
@@ -84,4 +96,5 @@ def main():
 
 
 if __name__=='__main__':
-    print("Hello world")
+    print("hello world.")
+    main()

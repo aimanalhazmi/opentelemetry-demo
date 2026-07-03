@@ -6,7 +6,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy your python script AND the pre-compiled demo_pb2.py file
-COPY dataprovider.py .
-COPY demo_pb2.py . 
+COPY src/ ./src/
+COPY main.py .
 
-CMD ["python", "-u", "dataprovider.py"]
+CMD ["python", "-u", "main.py"]

@@ -63,7 +63,7 @@ def fetch_all_orders():
                 # Convert the Protobuf object into a clean, formatted JSON string
                 order_json = MessageToJson(order_result, preserving_proto_field_name=True, indent=2)
                 tracking_id = None
-                print(order_json)
+                print(order_json['order_id'])
                 # print("-" * 50, flush=True)
                 # print(f"ORDER RECEIVED (Offset: {msg.offset()})", flush=True)
                 # print("-" * 50, flush=True)
