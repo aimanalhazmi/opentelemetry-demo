@@ -9,8 +9,7 @@ from google import genai
 from google.genai import errors, types
 
 import demo_pb2
-from dataprovider import DB_PATH, _derive_user_key, init_db, persist_order
-from tools import TOOL_DECLARATIONS, dispatch, init_catalog_stub
+from tools import TOOL_DECLARATIONS, dispatch, open_reference_db
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -20,71 +19,89 @@ MODEL = "gemini-2.5-flash"
 MAX_TOOL_ROUNDS = 6      # hard cap on agentic loop iterations per order
 VERDICT_TOPIC = "fraud-verdicts"
 
+# Default resolves relative to this file's location (not the process's cwd),
+# so the agent finds data/reference.db regardless of where/how it's launched
+# (e.g. `python agent.py` from another directory, or a different WORKDIR in
+# a future container layout). Still fully overridable via env var.
+_AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
+REFERENCE_DB_PATH = os.environ.get(
+    "REFERENCE_DB_PATH", os.path.join(_AGENT_DIR, "data", "reference.db")
+)
+
 SYSTEM_PROMPT = """
-You are a fraud detection agent for an astronomy e-commerce platform.
+You are a fraud detection agent for an e-commerce platform.
 
-Your task: analyze an incoming order and determine whether it is fraudulent.
+Your task: analyze an incoming transaction and determine whether it is fraudulent.
 
-You have four tools:
-- fetch_user_order_history  : past orders from the same shipping address
-- get_order_velocity        : order count and spend within a rolling time window
-- get_address_risk_profile  : distinct account count at a shipping address
-- get_product_details       : product name, category, and price
+You have four tools, all backed by empirical fraud rates computed from a large set
+of labelled historical training transactions:
+- get_amount_risk_profile   : empirical fraud rate for this transaction amount's band
+- get_account_tenure_risk   : empirical fraud rate for this account's age band
+- get_temporal_risk         : empirical fraud rate for this hour of day (night vs day)
+- find_similar_orders       : real historical precedents matching all three signals at once
+
+Reasoning strategy:
+1. Read the order's transaction amount, account age, and transaction hour.
+2. Call the three calibration tools (get_amount_risk_profile, get_account_tenure_risk,
+   get_temporal_risk) to get the empirical risk of each signal individually. Do not
+   rely on prior knowledge or intuition about what counts as "risky" — ground every
+   claim in the numbers these tools return.
+3. Reason about how the signals combine. The interaction between signals matters far
+   more than any single signal in isolation — for example, a brand-new account making
+   a high-value purchase is much riskier than either factor alone would suggest.
+4. Form a preliminary hypothesis, then call find_similar_orders to verify it against
+   real precedent: confirm or revise your hypothesis based on how comparable
+   historical transactions were actually labelled. If find_similar_orders reports weak
+   evidence (very few precedents), weigh it accordingly rather than ignoring it.
+5. Produce a verdict whose reasoning explicitly cites the specific numbers you fetched
+   (e.g. band fraud rates, risk ratios, precedent fraud rate) — do not assert risk
+   without a fetched number behind it.
 
 Rules:
 1. Only call tools you actually need. Stop when the evidence is sufficient.
 2. You may call multiple tools in the same response when they are independent.
-3. When you have reached a conclusion, respond with ONLY the JSON verdict below.
+3. Do not apply fixed thresholds (e.g. "amount > $1000 is fraud"). The band names and
+   numbers returned by the tools are descriptive statistics for you to weigh, not
+   decision rules — reason freely about the combination of empirical evidence.
+4. When you have reached a conclusion, respond with ONLY the JSON verdict below.
    Do not include any prose, markdown, or explanation outside the JSON object.
 
 Required output (final response only):
 {
   "is_fraudulent": <true|false>,
   "confidence": <"low"|"medium"|"high">,
-  "reason": "<1-2 sentence explanation>",
+  "reason": "<1-2 sentence explanation citing the specific numbers fetched>",
   "signals": ["<observation 1>", "<observation 2>"]
 }
-
-Fraud signals to consider:
-- Velocity: many orders in a short window from the same address
-- Bulk purchase of high-value items (e.g. multiple professional telescopes)
-- Same address associated with many distinct user accounts (reshipping hub)
-- Order total disproportionately large vs. this address's prior spend history
-- Product mix that only makes sense for resale, not personal use
 
 Default to false (not fraudulent) when evidence is ambiguous.
 """.strip()
 
 
 # ---------------------------------------------------------------------------
-# Order serialiser
+# Order field extraction
 # ---------------------------------------------------------------------------
 
-def _order_to_dict(order) -> dict:
-    """Produce a structured, LLM-readable dict from an OrderResult message."""
-    addr = order.shipping_address
-    items = [
-        {
-            "product_id":    item.item.product_id,
-            "quantity":      item.item.quantity,
-            "unit_cost_usd": round(item.cost.units + item.cost.nanos / 1e9, 2),
-        }
-        for item in order.items
-    ]
-    order_total = sum(i["unit_cost_usd"] * i["quantity"] for i in items)
+def _extract_signal_fields(order) -> dict | None:
+    """
+    Pull the three fraud-signal fields directly off the Kafka OrderResult
+    message. These are optional proto fields populated only by
+    inject_capture.py for evaluation — organic/live traffic from the
+    checkout service has no source for them (account_age_days in particular
+    has no equivalent anywhere in the live checkout flow). Returns None if
+    any are absent, so the caller can fail gracefully instead of silently
+    treating an unset field's zero-default as a real value.
+    """
+    if not (
+        order.HasField("transaction_amount")
+        and order.HasField("account_age_days")
+        and order.HasField("transaction_hour")
+    ):
+        return None
     return {
-        "order_id":  order.order_id,
-        "user_key":  _derive_user_key(order),
-        "shipping_address": {
-            "street":  addr.street_address,
-            "city":    addr.city,
-            "state":   addr.state,
-            "country": addr.country,
-            "zip":     addr.zip_code,
-        },
-        "items":           items,
-        "order_total_usd": round(order_total, 2),
-        "item_count":      sum(i["quantity"] for i in items),
+        "transaction_amount": order.transaction_amount,
+        "account_age_days":   order.account_age_days,
+        "transaction_hour":   order.transaction_hour,
     }
 
 
@@ -185,24 +202,35 @@ def _parse_verdict(text: str, order_id: str) -> dict:
 def analyze_order(
     client: genai.Client,
     conn: sqlite3.Connection,
-    catalog_stub,
     order,
 ) -> dict:
     """
     Run the fraud detection agent loop for a single order.
 
     The loop follows the product-reviews agentic pattern:
-      1. Send order context to the model with tools available.
+      1. Send the order's fraud-signal fields to the model with tools available.
       2. Execute any tool calls the model requests.
       3. Feed results back; repeat until the model emits a final JSON verdict.
 
     Returns a verdict dict ready to publish to the fraud-verdicts Kafka topic.
     """
-    order_dict = _order_to_dict(order)
+    signal_fields = _extract_signal_fields(order)
+    if signal_fields is None:
+        verdict = _fallback_verdict(
+            order.order_id,
+            "Order is missing transaction_amount/account_age_days/transaction_hour "
+            "— these are only populated on injected evaluation orders, not organic "
+            "checkout traffic. Cannot compute fraud signals.",
+        )
+        verdict["tools_used"]  = []
+        verdict["analyzed_at"] = int(time.time())
+        return verdict
+
+    order_dict = {"order_id": order.order_id, **signal_fields}
     contents = [
         types.Content(
             role="user",
-            parts=[types.Part(text=f"Analyze this order for fraud:\n\n{json.dumps(order_dict, indent=2)}")],
+            parts=[types.Part(text=f"Analyze this transaction for fraud:\n\n{json.dumps(order_dict, indent=2)}")],
         )
     ]
 
@@ -259,7 +287,7 @@ def analyze_order(
             )
             tools_used.append(fc.name)
 
-            result = dispatch(fc.name, args, conn=conn, catalog_stub=catalog_stub)
+            result = dispatch(fc.name, args, conn=conn)
 
             response_parts.append(
                 types.Part(
@@ -325,10 +353,9 @@ def run() -> None:
     if not gemini_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is not set")
 
-    client       = genai.Client(api_key=gemini_key)
-    conn         = init_db(DB_PATH)
-    catalog_stub = init_catalog_stub()
-    producer     = _make_producer(kafka_broker)
+    client   = genai.Client(api_key=gemini_key)
+    conn     = open_reference_db(REFERENCE_DB_PATH)
+    producer = _make_producer(kafka_broker)
 
     consumer = Consumer({
         "bootstrap.servers":  kafka_broker,
@@ -339,8 +366,7 @@ def run() -> None:
     consumer.subscribe(["orders"])
 
     print(f"[agent] Kafka broker  : {kafka_broker}", flush=True)
-    print(f"[agent] SQLite DB     : {DB_PATH}", flush=True)
-    print(f"[agent] Catalog stub  : {'gRPC @ ' + os.environ.get('PRODUCT_CATALOG_ADDR','') if catalog_stub else 'fixture (offline)'}", flush=True)
+    print(f"[agent] Reference DB  : {REFERENCE_DB_PATH}", flush=True)
     print(f"[agent] Verdict topic : {VERDICT_TOPIC}", flush=True)
     print(f"[agent] Model         : {MODEL}", flush=True)
 
@@ -371,13 +397,13 @@ def run() -> None:
 
             print(f"[agent] Received order_id={order.order_id} offset={msg.offset()}", flush=True)
 
-            # Persist the order so history tools reflect all prior orders.
-            # INSERT OR IGNORE makes this safe on Kafka replay.
-            persist_order(conn, order)
-
+            # No SQLite persistence at runtime — reference.db is a fixed,
+            # read-only artifact built once from the training split (see
+            # the redesign spec, §2/§3). The order under evaluation comes
+            # from this Kafka message alone.
             try:
                 t0 = time.time()
-                verdict = analyze_order(client, conn, catalog_stub, order)
+                verdict = analyze_order(client, conn, order)
                 elapsed = round(time.time() - t0, 2)
 
                 _publish_verdict(producer, verdict)

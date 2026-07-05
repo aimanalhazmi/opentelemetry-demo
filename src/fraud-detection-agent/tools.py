@@ -1,285 +1,278 @@
-import json
-import os
 import sqlite3
-import time
-from typing import Optional
 
 from google.genai import types
 
-import demo_pb2
-from dataprovider import normalize_address_field
+from risk_bands import (
+    amount_band,
+    amount_band_bounds,
+    hour_window,
+    hour_window_bounds,
+    tenure_band,
+    tenure_band_bounds,
+)
 
 # ---------------------------------------------------------------------------
-# Optional gRPC for product catalog
-# demo_pb2_grpc.py must be copied from src/product-reviews/ (or regenerated).
-# If absent or mismatched, get_product_details falls back to the fixture below.
+# reference.db connection
 # ---------------------------------------------------------------------------
-try:
-    import grpc
-    import demo_pb2_grpc
-    _GRPC_AVAILABLE = True
-except Exception:
-    _GRPC_AVAILABLE = False
 
-CATALOG_ADDR = os.environ.get("PRODUCT_CATALOG_ADDR", "")
+def open_reference_db(db_path: str) -> sqlite3.Connection:
+    """
+    Open reference.db strictly read-only.
 
-# ---------------------------------------------------------------------------
-# Static product fixture
-# Used when the gRPC catalog is unreachable (offline eval, cold start, etc.).
-# Product IDs and prices match the OTel Astronomy Shop seed data.
-# Verify/extend against src/product-catalog/ if the catalog data changes.
-# ---------------------------------------------------------------------------
-_PRODUCT_FIXTURE: dict[str, dict] = {
-    "0PUK6V6EV0": {"name": "National Park Foundation Exploration Kit", "categories": ["camping", "accessories"], "price_usd": 42.42},
-    "1YMWWN1N4O": {"name": "Roof Binoculars",                          "categories": ["binoculars"],              "price_usd": 129.99},
-    "2ZYFJ3GM2N": {"name": "Film Camera",                              "categories": ["photography"],             "price_usd": 299.99},
-    "66VCHSJNUP": {"name": "Starsense Explorer Refractor",             "categories": ["telescopes"],              "price_usd": 349.95},
-    "6E92ZMYYFZ": {"name": "Solar Scope",                              "categories": ["telescopes"],              "price_usd": 88.50},
-    "9SIQT8TOJO": {"name": "Optical Telescope Pro",                    "categories": ["telescopes"],              "price_usd": 452.50},
-    "L9ECAV7KIM": {"name": "Lens Cleaner Kit",                         "categories": ["accessories"],             "price_usd": 11.99},
-    "LS4PSXUNUM": {"name": "Starship Explorer",                        "categories": ["accessories"],             "price_usd": 54.85},
-    "OLJCESPC7Z": {"name": "Almanya Solar System Model",               "categories": ["education"],               "price_usd": 79.95},
-    "HQTGWGPNH4": {"name": "Orion Nebula Reflector Telescope",         "categories": ["telescopes"],              "price_usd": 1350.00},
-}
+    This is enforced at the SQLite level, not just by convention: the whole
+    evaluation design depends on nothing ever writing to this file at
+    runtime (it's built once, offline, from the training split only — see
+    the redesign spec §2/§3). mode=ro also means a missing file fails loudly
+    here instead of silently creating an empty writable DB.
+    """
+    uri = f"file:{db_path}?mode=ro"
+    return sqlite3.connect(uri, uri=True, check_same_thread=False)
 
 
 # ---------------------------------------------------------------------------
-# gRPC catalog stub factory
+# Shared query helpers
 # ---------------------------------------------------------------------------
 
-def init_catalog_stub():
-    """Return a ProductCatalogServiceStub, or None if gRPC is unavailable."""
-    if not _GRPC_AVAILABLE or not CATALOG_ADDR:
-        return None
-    try:
-        channel = grpc.insecure_channel(CATALOG_ADDR)
-        return demo_pb2_grpc.ProductCatalogServiceStub(channel)
-    except Exception as e:
-        print(f"[tools] Failed to init catalog gRPC stub: {e}", flush=True)
-        return None
+# Baseline (overall) fraud rate is identical across every tool call for the
+# life of the process — reference.db never changes at runtime — so it's
+# cached per connection instead of re-scanning ~1M+ rows on every call.
+_baseline_cache: dict = {}
+
+
+def _baseline_fraud_rate(conn: sqlite3.Connection) -> tuple:
+    """Return (total_rows, fraud_rows) for the whole training_orders table."""
+    key = id(conn)
+    if key not in _baseline_cache:
+        _baseline_cache[key] = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(is_fraudulent), 0) FROM training_orders"
+        ).fetchone()
+    return _baseline_cache[key]
+
+
+def _band_counts(conn: sqlite3.Connection, column: str, lo, hi) -> tuple:
+    """Return (n, fraud_n) for rows where lo <= column < hi (either bound optional)."""
+    clauses, params = [], []
+    if lo is not None:
+        clauses.append(f"{column} >= ?")
+        params.append(lo)
+    if hi is not None:
+        clauses.append(f"{column} < ?")
+        params.append(hi)
+    where = " AND ".join(clauses) if clauses else "1=1"
+    return conn.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(is_fraudulent), 0) FROM training_orders WHERE {where}",
+        params,
+    ).fetchone()
 
 
 # ---------------------------------------------------------------------------
-# Tool 1: fetch_user_order_history
+# Tool 1: get_amount_risk_profile
 # ---------------------------------------------------------------------------
 
-def fetch_user_order_history(
+def get_amount_risk_profile(conn: sqlite3.Connection, transaction_amount: float) -> dict:
+    """
+    Empirical fraud-rate context for a transaction amount: which historical
+    amount band it falls into, that band's observed fraud rate vs the
+    overall baseline, and the amount's percentile within the training
+    distribution. Band edges are retrieval buckets for this lookup, not a
+    decision rule.
+    """
+    amount = float(transaction_amount)
+    band = amount_band(amount)
+    lo, hi = amount_band_bounds(band)
+
+    n_in_band, fraud_in_band = _band_counts(conn, "transaction_amount", lo, hi)
+    total, fraud_total = _baseline_fraud_rate(conn)
+    count_le = conn.execute(
+        "SELECT COUNT(*) FROM training_orders WHERE transaction_amount <= ?",
+        (amount,),
+    ).fetchone()[0]
+
+    return {
+        "status":              "ok",
+        "amount":              amount,
+        "band":                band,
+        "percentile":          round(count_le / total, 3) if total else None,
+        "band_fraud_rate":     round(fraud_in_band / n_in_band, 3) if n_in_band else None,
+        "baseline_fraud_rate": round(fraud_total / total, 3) if total else None,
+        "n_in_band":           n_in_band,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tool 2: get_account_tenure_risk
+# ---------------------------------------------------------------------------
+
+def get_account_tenure_risk(conn: sqlite3.Connection, account_age_days: int) -> dict:
+    """
+    Empirical fraud-rate context for account tenure: which tenure band this
+    account falls into, that band's fraud rate vs baseline, and the ratio
+    between the two. Band edges are retrieval buckets for this lookup, not
+    a decision rule.
+    """
+    age = int(account_age_days)
+    band = tenure_band(age)
+    lo, hi = tenure_band_bounds(band)
+
+    n_in_band, fraud_in_band = _band_counts(conn, "account_age_days", lo, hi)
+    total, fraud_total = _baseline_fraud_rate(conn)
+
+    band_rate = fraud_in_band / n_in_band if n_in_band else None
+    baseline_rate = fraud_total / total if total else None
+    ratio = round(band_rate / baseline_rate, 2) if band_rate is not None and baseline_rate else None
+
+    return {
+        "status":                 "ok",
+        "account_age_days":       age,
+        "band":                   band,
+        "band_fraud_rate":        round(band_rate, 3) if band_rate is not None else None,
+        "baseline_fraud_rate":    round(baseline_rate, 3) if baseline_rate is not None else None,
+        "risk_ratio_vs_baseline": ratio,
+        "n_in_band":              n_in_band,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tool 3: get_temporal_risk
+# ---------------------------------------------------------------------------
+
+def get_temporal_risk(conn: sqlite3.Connection, transaction_hour: int) -> dict:
+    """
+    Empirical fraud-rate context for the hour of day a transaction occurred:
+    night (00-05) vs day (06-23) window fraud rate vs baseline.
+    """
+    hour = int(transaction_hour)
+    window = hour_window(hour)
+    lo, hi = hour_window_bounds(window)  # inclusive bounds
+
+    n_in_window, fraud_in_window = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(is_fraudulent), 0) FROM training_orders "
+        "WHERE transaction_hour BETWEEN ? AND ?",
+        (lo, hi),
+    ).fetchone()
+    total, fraud_total = _baseline_fraud_rate(conn)
+
+    return {
+        "status":              "ok",
+        "transaction_hour":    hour,
+        "window":              window,
+        "window_fraud_rate":   round(fraud_in_window / n_in_window, 3) if n_in_window else None,
+        "baseline_fraud_rate": round(fraud_total / total, 3) if total else None,
+        "n_in_window":         n_in_window,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tool 4: find_similar_orders
+# ---------------------------------------------------------------------------
+
+_MIN_PRECEDENTS_FOR_CONFIDENCE = 3
+
+
+def find_similar_orders(
     conn: sqlite3.Connection,
-    user_key: str,
+    transaction_amount: float,
+    account_age_days: int,
+    transaction_hour: int,
     limit: int = 10,
 ) -> dict:
     """
-    Return the most recent orders placed by this user (keyed on shipping address).
-    Includes per-order item breakdown for product/quantity analysis.
+    Case-based precedent retrieval: find training orders similar across all
+    three signals and report how those precedents were actually labelled —
+    a verification step against real history rather than pure aggregate
+    statistics.
+
+    "Similar" is defined as: same amount band, same tenure band, same hour
+    window (night/day) — the same bucketing used by the three calibration
+    tools, rather than a separate distance metric, so "similar" means the
+    same thing everywhere in this agent.
     """
-    limit = max(1, min(int(limit), 25))   # clamp to [1, 25]; SQLite treats a
-                                           # negative LIMIT as "no limit", so a
-                                           # floor is required, not just a cap
+    limit = max(1, min(int(limit), 25))
+    amount = float(transaction_amount)
+    age = int(account_age_days)
+    hour = int(transaction_hour)
+
+    a_band = amount_band(amount)
+    a_lo, a_hi = amount_band_bounds(a_band)
+    t_band = tenure_band(age)
+    t_lo, t_hi = tenure_band_bounds(t_band)
+    window = hour_window(hour)
+    h_lo, h_hi = hour_window_bounds(window)
+
+    clauses = ["transaction_hour BETWEEN ? AND ?"]
+    params = [h_lo, h_hi]
+    if a_lo is not None:
+        clauses.append("transaction_amount >= ?")
+        params.append(a_lo)
+    if a_hi is not None:
+        clauses.append("transaction_amount < ?")
+        params.append(a_hi)
+    if t_lo is not None:
+        clauses.append("account_age_days >= ?")
+        params.append(t_lo)
+    if t_hi is not None:
+        clauses.append("account_age_days < ?")
+        params.append(t_hi)
+    where = " AND ".join(clauses)
+
     rows = conn.execute(
-        """
-        SELECT order_id, received_at, shipping_city, shipping_country,
-               order_total, item_count
-        FROM   orders
-        WHERE  user_key = ?
-        ORDER  BY received_at DESC
+        f"""
+        SELECT transaction_amount, account_age_days, transaction_hour, is_fraudulent
+        FROM   training_orders
+        WHERE  {where}
         LIMIT  ?
         """,
-        (user_key, limit),
+        params + [limit],
     ).fetchall()
 
-    if not rows:
-        return {"status": "ok", "order_count": 0, "orders": []}
+    n_similar = len(rows)
+    fraud_count = sum(r[3] for r in rows)
 
-    orders = []
-    for order_id, received_at, city, country, total, count in rows:
-        items = conn.execute(
-            "SELECT product_id, quantity, item_cost FROM order_items WHERE order_id = ?",
-            (order_id,),
-        ).fetchall()
-        orders.append({
-            "order_id":             order_id,
-            "received_at_epoch":    received_at,
-            "shipping_destination": f"{city}, {country}",
-            "order_total_usd":      round(total or 0.0, 2),
-            "item_count":           count,
-            "items": [
-                {
-                    "product_id":   p,
-                    "quantity":     q,
-                    "unit_cost_usd": round(c or 0.0, 2),
-                }
-                for p, q, c in items
-            ],
-        })
-
-    return {"status": "ok", "order_count": len(orders), "orders": orders}
-
-
-# ---------------------------------------------------------------------------
-# Tool 2: get_order_velocity
-# ---------------------------------------------------------------------------
-
-def get_order_velocity(
-    conn: sqlite3.Connection,
-    user_key: str,
-    time_window_minutes: int = 60,
-) -> dict:
-    """
-    Return order count and total spend from this user within a rolling window.
-    Detects rapid bursts characteristic of automated or coordinated fraud.
-    """
-    since = int(time.time()) - int(time_window_minutes) * 60
-    row = conn.execute(
-        """
-        SELECT COUNT(*),
-               COALESCE(SUM(order_total), 0),
-               MIN(received_at),
-               MAX(received_at)
-        FROM   orders
-        WHERE  user_key = ? AND received_at >= ?
-        """,
-        (user_key, since),
-    ).fetchone()
-
-    count, total_spend, first_at, last_at = row
-    return {
-        "status":              "ok",
-        "time_window_minutes": time_window_minutes,
-        "order_count":         count or 0,
-        "total_spend_usd":     round(total_spend or 0.0, 2),
-        "first_order_epoch":   first_at,
-        "last_order_epoch":    last_at,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Tool 3: get_address_risk_profile
-# ---------------------------------------------------------------------------
-
-def get_address_risk_profile(
-    conn: sqlite3.Connection,
-    city: str,
-    country: str,
-    street: Optional[str] = None,
-) -> dict:
-    """
-    Return how many distinct user keys and total orders are linked to this address.
-    A high distinct-user count relative to order count signals a reshipping hub.
-    """
-    norm_city    = normalize_address_field(city)
-    norm_country = normalize_address_field(country)
-    norm_street  = normalize_address_field(street) if street else None
-
-    if norm_street:
-        row = conn.execute(
-            """
-            SELECT COUNT(DISTINCT user_key),
-                   COUNT(*),
-                   COALESCE(SUM(order_total), 0),
-                   MIN(received_at),
-                   MAX(received_at)
-            FROM   orders
-            WHERE  shipping_city = ?
-              AND  shipping_country = ?
-              AND  shipping_street  = ?
-            """,
-            (norm_city, norm_country, norm_street),
-        ).fetchone()
-    else:
-        row = conn.execute(
-            """
-            SELECT COUNT(DISTINCT user_key),
-                   COUNT(*),
-                   COALESCE(SUM(order_total), 0),
-                   MIN(received_at),
-                   MAX(received_at)
-            FROM   orders
-            WHERE  shipping_city    = ?
-              AND  shipping_country = ?
-            """,
-            (norm_city, norm_country),
-        ).fetchone()
-
-    distinct_users, total_orders, total_spend, first_at, last_at = row
-    return {
+    result = {
         "status":             "ok",
-        "city":               city,
-        "country":            country,
-        "distinct_user_keys": distinct_users or 0,
-        "total_orders":       total_orders or 0,
-        "total_spend_usd":    round(total_spend or 0.0, 2),
-        "first_seen_epoch":   first_at,
-        "last_seen_epoch":    last_at,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Tool 4: get_product_details
-# ---------------------------------------------------------------------------
-
-def get_product_details(product_id: str, catalog_stub=None) -> dict:
-    """
-    Return product name, categories, and price.
-    Prefers the live gRPC catalog; falls back to the static fixture.
-    """
-    if catalog_stub is not None:
-        try:
-            product = catalog_stub.GetProduct(demo_pb2.GetProductRequest(id=product_id))
-            return {
-                "status":     "ok",
-                "source":     "catalog",
-                "product_id": product_id,
-                "name":       product.name,
-                "categories": list(product.categories),
-                "price_usd":  round(
-                    product.price_usd.units + product.price_usd.nanos / 1e9, 2
-                ),
+        "n_similar":          n_similar,
+        "similar_fraud_rate": round(fraud_count / n_similar, 3) if n_similar else None,
+        "examples": [
+            {
+                "transaction_amount": amt,
+                "account_age_days":   age_d,
+                "transaction_hour":   hr,
+                "is_fraudulent":      is_f,
             }
-        except Exception as e:
-            print(
-                f"[tools] gRPC catalog failed for {product_id}: {e} — using fixture.",
-                flush=True,
-            )
-
-    entry = _PRODUCT_FIXTURE.get(product_id)
-    if entry:
-        return {"status": "ok", "source": "fixture", "product_id": product_id, **entry}
-
-    return {
-        "status":     "error",
-        "product_id": product_id,
-        "error":      "Product not found in catalog or fixture.",
+            for amt, age_d, hr, is_f in rows[:3]
+        ],
+        "matched_on": {"amount_band": a_band, "tenure_band": t_band, "hour_window": window},
     }
+    if n_similar < _MIN_PRECEDENTS_FOR_CONFIDENCE:
+        result["note"] = (
+            f"Only {n_similar} precedent(s) found matching this amount/tenure/hour "
+            f"combination — treat this evidence as weak."
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------
 # Dispatcher — called by the agent loop
 # ---------------------------------------------------------------------------
 
-def dispatch(
-    name: str,
-    args: dict,
-    *,
-    conn: sqlite3.Connection,
-    catalog_stub,
-) -> dict:
+def dispatch(name: str, args: dict, *, conn: sqlite3.Connection) -> dict:
     """
     Route a tool call by name to the correct implementation.
 
     Any exception raised by a tool (bad args from the model, a transient
-    SQLite/gRPC error, etc.) is caught here and turned into a structured
-    error response instead of propagating — a single failed tool call
-    should not abort the rest of the agentic loop for this order.
+    SQLite error, etc.) is caught here and turned into a structured error
+    response instead of propagating — a single failed tool call should not
+    abort the rest of the agentic loop for this order.
     """
     try:
-        if name == "fetch_user_order_history":
-            return fetch_user_order_history(conn, **args)
-        if name == "get_order_velocity":
-            return get_order_velocity(conn, **args)
-        if name == "get_address_risk_profile":
-            return get_address_risk_profile(conn, **args)
-        if name == "get_product_details":
-            return get_product_details(catalog_stub=catalog_stub, **args)
+        if name == "get_amount_risk_profile":
+            return get_amount_risk_profile(conn, **args)
+        if name == "get_account_tenure_risk":
+            return get_account_tenure_risk(conn, **args)
+        if name == "get_temporal_risk":
+            return get_temporal_risk(conn, **args)
+        if name == "find_similar_orders":
+            return find_similar_orders(conn, **args)
         return {"status": "error", "error": f"Unknown tool: {name}"}
     except Exception as e:
         print(
@@ -295,92 +288,91 @@ def dispatch(
 
 TOOL_DECLARATIONS = types.Tool(function_declarations=[
     types.FunctionDeclaration(
-        name="fetch_user_order_history",
+        name="get_amount_risk_profile",
         description=(
-            "Returns the most recent N orders shipped to the same address as the current order. "
-            "Shows past order amounts, product mixes, and destinations. "
-            "Call this when you need to understand the buyer's historical purchasing pattern."
+            "Returns the empirical fraud rate for the transaction amount's historical "
+            "band, its percentile in the training distribution, and the baseline fraud "
+            "rate for comparison. Ground any claim about amount risk in these fetched "
+            "numbers rather than intuition."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
-                "user_key": types.Schema(
-                    type=types.Type.STRING,
-                    description="The user_key from the current order being analyzed.",
+                "transaction_amount": types.Schema(
+                    type=types.Type.NUMBER,
+                    description="The order's transaction amount in USD.",
+                ),
+            },
+            required=["transaction_amount"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="get_account_tenure_risk",
+        description=(
+            "Returns the empirical fraud rate for the account's age band, the baseline "
+            "fraud rate, and the risk ratio between them. Ground any claim about account "
+            "age risk in these fetched numbers rather than intuition."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "account_age_days": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Age of the account in days at the time of this order.",
+                ),
+            },
+            required=["account_age_days"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="get_temporal_risk",
+        description=(
+            "Returns the empirical fraud rate for the order's time-of-day window "
+            "(night 00-05 vs day 06-23) compared to baseline. Ground any claim about "
+            "timing risk in these fetched numbers rather than intuition."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "transaction_hour": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Hour of day (0-23) the transaction occurred.",
+                ),
+            },
+            required=["transaction_hour"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="find_similar_orders",
+        description=(
+            "Retrieves historical training orders similar to this one (same amount "
+            "band, same account-tenure band, same time-of-day window) and reports how "
+            "those precedents were actually labelled. Use this AFTER forming a "
+            "preliminary hypothesis from the three calibration tools, to verify or "
+            "revise that hypothesis against real precedent. If very few precedents are "
+            "found, treat the evidence as weak."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "transaction_amount": types.Schema(
+                    type=types.Type.NUMBER,
+                    description="The order's transaction amount in USD.",
+                ),
+                "account_age_days": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Age of the account in days.",
+                ),
+                "transaction_hour": types.Schema(
+                    type=types.Type.INTEGER,
+                    description="Hour of day (0-23) the transaction occurred.",
                 ),
                 "limit": types.Schema(
                     type=types.Type.INTEGER,
-                    description="Number of past orders to return (default 10, max 25).",
+                    description="Max number of precedent orders to retrieve (default 10, max 25).",
                 ),
             },
-            required=["user_key"],
-        ),
-    ),
-    types.FunctionDeclaration(
-        name="get_order_velocity",
-        description=(
-            "Returns the count of orders and total spend from this user_key within a rolling time window. "
-            "Use this to detect rapid order bursts. "
-            "Call with a shorter window (e.g. 15 min) to spot bots, "
-            "or a longer window (e.g. 1440 min) for daily patterns."
-        ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "user_key": types.Schema(
-                    type=types.Type.STRING,
-                    description="The user_key from the current order being analyzed.",
-                ),
-                "time_window_minutes": types.Schema(
-                    type=types.Type.INTEGER,
-                    description="How far back to look, in minutes (default 60).",
-                ),
-            },
-            required=["user_key"],
-        ),
-    ),
-    types.FunctionDeclaration(
-        name="get_address_risk_profile",
-        description=(
-            "Returns the number of distinct user keys and total orders associated with a shipping address. "
-            "A high ratio of distinct users to orders is a reshipping-hub indicator. "
-            "Pass 'street' for a tighter match, or omit it to profile the whole city."
-        ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "city": types.Schema(
-                    type=types.Type.STRING,
-                    description="City from the shipping address.",
-                ),
-                "country": types.Schema(
-                    type=types.Type.STRING,
-                    description="Country from the shipping address.",
-                ),
-                "street": types.Schema(
-                    type=types.Type.STRING,
-                    description="Street address for a precise match (optional).",
-                ),
-            },
-            required=["city", "country"],
-        ),
-    ),
-    types.FunctionDeclaration(
-        name="get_product_details",
-        description=(
-            "Returns the name, category, and price of a product by ID. "
-            "Use this to assess whether ordered items are high-value or in categories "
-            "typically targeted for resale fraud (e.g. professional telescopes)."
-        ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "product_id": types.Schema(
-                    type=types.Type.STRING,
-                    description="The product_id from an item in the order.",
-                ),
-            },
-            required=["product_id"],
+            required=["transaction_amount", "account_age_days", "transaction_hour"],
         ),
     ),
 ])

@@ -4,8 +4,10 @@ inject_capture.py — drive labeled test orders through the fraud detection
 pipeline and record the verdicts that come back.
 
 Flow:
-    1. Load test orders from a JSON file (input fields only — ground-truth
-       labels are ignored here and joined back in later by a separate step).
+    1. Load test orders from a JSON array (.json) or newline-delimited JSON
+       (.jsonl, e.g. test_orders.jsonl from csv_to_orders.py) file. Only the
+       input fields are injected — ground-truth labels (is_fraudulent) ride
+       along in memory for scoring but are never sent to the agent.
     2. Serialize each order as an OrderResult protobuf (same wire format the
        checkout service produces) and publish it to the `orders` topic.
     3. Consume the `fraud-verdicts` topic and collect every verdict that
@@ -13,10 +15,16 @@ Flow:
     4. Write one record per (order_id, verdict) pair — or a
        "no verdict received" record for orders nothing responded to — to a
        CSV or JSON file.
+    5. Join captured verdicts back to the held-out labels and print/write
+       precision, recall, F1, and a confusion matrix per detection mechanism.
+
+LEAKAGE GUARD: this script is meant to inject the held-out test split only
+(test_orders.jsonl) — the agent's tools only ever see the training split via
+reference.db. See the redesign spec, §3.
 
 Usage:
     python inject_capture.py --orders orders.sample.json
-    python inject_capture.py --orders dataset/orders.json --timeout 90 --output results.json
+    python inject_capture.py --orders test_orders.jsonl --timeout 90 --output results.json
 
     # Config via env vars instead of flags:
     KAFKA_BROKER=localhost:9092 ORDERS_TOPIC=orders VERDICT_TOPIC=fraud-verdicts \\
@@ -65,21 +73,42 @@ def json_order_to_proto(order: dict) -> demo_pb2.OrderResult:
     """
     Map a single JSON test-order record to an OrderResult protobuf.
 
-    Expected input shape (label/reason fields, if present, are ignored):
-        {
-          "order_id": "test-001",
-          "shipping_tracking_id": "TRACK-TEST001",       # optional
-          "shipping_address": {
-            "street_address": "...", "city": "...", "state": "...",
-            "country": "...", "zip_code": "..."
-          },
-          "shipping_cost_usd": 15.0,                      # optional, default 0.0
-          "items": [
-            {"product_id": "9SIQT8TOJO", "quantity": 3, "unit_price_usd": 452.50}
-          ],
-          "label": "fraud",           # ignored by this function
-          "reason": "..."             # ignored by this function
-        }
+    Two source shapes are both supported here, since this is the single
+    mapping point for whatever the OrderResult schema currently is:
+
+      - the original demo-shop shape (order_id, shipping_address, items,
+        ...) used by orders.sample.json:
+            {
+              "order_id": "test-001",
+              "shipping_tracking_id": "TRACK-TEST001",       # optional
+              "shipping_address": {
+                "street_address": "...", "city": "...", "state": "...",
+                "country": "...", "zip_code": "..."
+              },
+              "shipping_cost_usd": 15.0,                      # optional
+              "items": [
+                {"product_id": "9SIQT8TOJO", "quantity": 3, "unit_price_usd": 452.50}
+              ]
+            }
+
+      - the fraud-dataset shape produced by csv_to_orders.py:
+            {
+              "order_id": "T00123",
+              "transaction_amount": 1234.56,
+              "account_age_days": 12,
+              "transaction_hour": 3,
+              ... passthrough fields for the other detection mechanisms ...
+            }
+
+    Fraud-signal fields not present in the input are left UNSET on the proto
+    (not defaulted to 0) — these are proto3 `optional` fields, so an unset
+    field is indistinguishable from organic checkout traffic that never
+    populates them, which is exactly the semantics agent.py's HasField()
+    check relies on.
+
+    label / reason / is_fraudulent fields, if present, are ignored by this
+    function — ground truth is used only for scoring (see compute_scores),
+    never sent to the agent.
     """
     order_id = order["order_id"]
     tracking_id = order.get("shipping_tracking_id") or f"TRACK-{order_id[-8:].upper()}"
@@ -104,7 +133,7 @@ def json_order_to_proto(order: dict) -> demo_pb2.OrderResult:
         for item in order.get("items", [])
     ]
 
-    return demo_pb2.OrderResult(
+    proto_order = demo_pb2.OrderResult(
         order_id=order_id,
         shipping_tracking_id=tracking_id,
         shipping_cost=_dollars_to_money(order.get("shipping_cost_usd", 0.0)),
@@ -112,9 +141,26 @@ def json_order_to_proto(order: dict) -> demo_pb2.OrderResult:
         items=items,
     )
 
+    if order.get("transaction_amount") is not None:
+        proto_order.transaction_amount = float(order["transaction_amount"])
+    if order.get("account_age_days") is not None:
+        proto_order.account_age_days = int(order["account_age_days"])
+    if order.get("transaction_hour") is not None:
+        proto_order.transaction_hour = int(order["transaction_hour"])
+
+    return proto_order
+
 
 def summarize_order(order: dict) -> str:
     """Compact human-readable summary of an injected order's input fields."""
+    if "transaction_amount" in order:
+        parts = [f"amount=${float(order['transaction_amount']):,.2f}"]
+        if "account_age_days" in order:
+            parts.append(f"account_age={order['account_age_days']}d")
+        if "transaction_hour" in order:
+            parts.append(f"hour={order['transaction_hour']}")
+        return ", ".join(parts)
+
     addr = order.get("shipping_address", {})
     items = order.get("items", [])
     item_strs = [f"{it['quantity']}x {it['product_id']}" for it in items]
@@ -127,11 +173,30 @@ def summarize_order(order: dict) -> str:
 # Loading test orders
 # ---------------------------------------------------------------------------
 
-def load_orders(path: str) -> list:
+def _read_orders_file(path: str) -> list:
+    """Read a JSON array (.json) or newline-delimited JSON (.jsonl) file of orders."""
+    if path.endswith(".jsonl"):
+        orders = []
+        with open(path, "r") as f:
+            for line_num, line in enumerate(f, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    orders.append(json.loads(line))
+                except json.JSONDecodeError as e:
+                    raise ValueError(f"{path}:{line_num}: invalid JSON: {e}")
+        return orders
+
     with open(path, "r") as f:
         orders = json.load(f)
     if not isinstance(orders, list):
         raise ValueError(f"{path} must contain a JSON array of order objects")
+    return orders
+
+
+def load_orders(path: str) -> list:
+    orders = _read_orders_file(path)
 
     seen_ids = set()
     duplicates = set()
@@ -440,6 +505,139 @@ def write_results(results: list, path: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Scoring
+#
+# Ground-truth labels are used ONLY here, to join against captured verdicts
+# for scoring — they are never sent to the agent (json_order_to_proto never
+# reads is_fraudulent/label/reason).
+# ---------------------------------------------------------------------------
+
+def _coerce_bool(value):
+    """
+    Robustly coerce a mechanism's is_fraudulent value to True/False/None.
+
+    Different mechanisms (rule engine, XGBoost, LLM agent) aren't guaranteed
+    to emit a native JSON boolean — plain `bool(value)` would treat the
+    string "false" as truthy, silently corrupting scores. Returns None for
+    anything unrecognized so the caller can exclude it rather than guess.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("true", "1", "yes", "fraud", "fraudulent"):
+            return True
+        if v in ("false", "0", "no", "not_fraud", "legit"):
+            return False
+    return None
+
+
+def compute_scores(orders: list, captured: dict) -> dict:
+    """
+    Join captured verdicts back to the held-out ground-truth labels and
+    compute precision/recall/F1 and a confusion matrix, broken out per
+    mechanism — multiple detection approaches (rule engine, XGBoost, LLM
+    agent) may each publish a verdict for the same order, and pooling them
+    into one matrix would conflate different systems' predictions.
+    """
+    labels = {}
+    for order in orders:
+        if not isinstance(order, dict):
+            continue
+        order_id = order.get("order_id")
+        label = order.get("is_fraudulent")
+        if order_id is not None and label is not None:
+            labels[order_id] = _coerce_bool(label)
+
+    per_mechanism_pairs: dict = {}
+    unscored = 0
+    for order_id, verdicts in captured.items():
+        actual = labels.get(order_id)
+        if actual is None:
+            continue  # no ground-truth label available for this order
+        for verdict in verdicts:
+            mechanism = verdict.get("mechanism", "unknown")
+            predicted = _coerce_bool(verdict.get("is_fraudulent"))
+            if predicted is None:
+                unscored += 1
+                continue
+            per_mechanism_pairs.setdefault(mechanism, []).append((predicted, actual))
+
+    per_mechanism = {}
+    for mechanism, pairs in per_mechanism_pairs.items():
+        tp = sum(1 for p, a in pairs if p and a)
+        fp = sum(1 for p, a in pairs if p and not a)
+        fn = sum(1 for p, a in pairs if not p and a)
+        tn = sum(1 for p, a in pairs if not p and not a)
+
+        precision = tp / (tp + fp) if (tp + fp) else None
+        recall = tp / (tp + fn) if (tp + fn) else None
+        f1 = (
+            2 * precision * recall / (precision + recall)
+            if precision is not None and recall is not None and (precision + recall) > 0
+            else None
+        )
+
+        per_mechanism[mechanism] = {
+            "n_scored":         len(pairs),
+            "precision":        round(precision, 3) if precision is not None else None,
+            "recall":           round(recall, 3) if recall is not None else None,
+            "f1":               round(f1, 3) if f1 is not None else None,
+            "confusion_matrix": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
+        }
+
+    n_with_labels = len(labels)
+    n_with_any_verdict = sum(1 for oid, vs in captured.items() if vs and oid in labels)
+    coverage = n_with_any_verdict / n_with_labels if n_with_labels else None
+
+    return {
+        "per_mechanism":                              per_mechanism,
+        "n_orders_with_labels":                       n_with_labels,
+        "n_orders_with_any_verdict":                  n_with_any_verdict,
+        "coverage":                                   round(coverage, 3) if coverage is not None else None,
+        "n_verdicts_with_unrecognized_is_fraudulent": unscored,
+    }
+
+
+def print_scores(scores: dict) -> None:
+    print("\n" + "=" * 60)
+    print("SCORING (held-out test labels — never sent to the agent)")
+    print("=" * 60)
+    print(f"Orders with ground-truth labels : {scores['n_orders_with_labels']}")
+    print(f"Orders with >=1 verdict          : {scores['n_orders_with_any_verdict']}")
+    print(f"Coverage                         : {scores['coverage']}")
+    if scores["coverage"] is not None and scores["coverage"] < 1.0:
+        print("  (NOTE: precision/recall below are computed only over orders that "
+              "received a verdict — a mechanism with low coverage may look better "
+              "or worse than it really is on the full test set.)")
+    if scores["n_verdicts_with_unrecognized_is_fraudulent"]:
+        print(f"Verdicts with unrecognized is_fraudulent value (excluded from scoring): "
+              f"{scores['n_verdicts_with_unrecognized_is_fraudulent']}")
+
+    if not scores["per_mechanism"]:
+        print("\nNo mechanism produced any scoreable verdict.")
+
+    for mechanism, m in scores["per_mechanism"].items():
+        cm = m["confusion_matrix"]
+        print(f"\n[{mechanism}] n_scored={m['n_scored']}")
+        print(f"  precision={m['precision']}  recall={m['recall']}  f1={m['f1']}")
+        print(f"  confusion matrix: TP={cm['tp']}  FP={cm['fp']}  FN={cm['fn']}  TN={cm['tn']}")
+    print("=" * 60)
+
+
+def _default_scores_path(output_path: str) -> str:
+    base, _ext = os.path.splitext(output_path)
+    return f"{base}.scores.json"
+
+
+def write_scores(scores: dict, path: str) -> None:
+    with open(path, "w") as f:
+        json.dump(scores, f, indent=2)
+
+
+# ---------------------------------------------------------------------------
 # CLI / main
 # ---------------------------------------------------------------------------
 
@@ -451,6 +649,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verdict-topic", default=DEFAULT_VERDICT_TOPIC, help=f"Topic to capture verdicts from (default: {DEFAULT_VERDICT_TOPIC}).")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help=f"Seconds to wait for verdicts after injection completes (default: {DEFAULT_TIMEOUT}).")
     parser.add_argument("--output", default="capture_results.csv", help="Output path (.csv or .json); default: capture_results.csv.")
+    parser.add_argument("--scores-output", default=None, help="Output path for the precision/recall/F1/confusion-matrix scoring JSON (default: derived from --output, e.g. capture_results.scores.json).")
     parser.add_argument("--group-id", default=None, help="Kafka consumer group id (default: a fresh random id per run).")
     return parser.parse_args()
 
@@ -511,6 +710,12 @@ def main() -> None:
     results = build_results(orders, inject_times, captured, delivery_status)
     write_results(results, args.output)
     print(f"[main] Wrote {len(results)} record(s) to {args.output}", flush=True)
+
+    scores = compute_scores(orders, captured)
+    print_scores(scores)
+    scores_path = args.scores_output or _default_scores_path(args.output)
+    write_scores(scores, scores_path)
+    print(f"[main] Wrote scoring summary to {scores_path}", flush=True)
 
 
 if __name__ == "__main__":
