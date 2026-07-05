@@ -17,26 +17,19 @@ def fetch_all_orders():
     Connects to Kafka, fetches all historical messages from the 'orders' topic,
     and decodes them from Protobuf into readable JSON.
     """
-    
-    # Configure the Kafka Consumer
-    # We use an environment variable so Docker Compose can inject the broker address.
-    # Fallback is "kafka:9092" for the internal Docker network.
+    # Configuration of Kafka Consumer
     kafka_broker = os.environ.get("KAFKA_BROKER", "kafka:9092")
-    
     conf = {
         'bootstrap.servers': kafka_broker,
         'group.id': 'order-history-reader',   # Consumer group ID
         'auto.offset.reset': 'earliest',      # 'earliest' forces it to read from the very beginning of time
         'enable.auto.commit': False           # Don't commit offsets, so we can re-read if we restart the script
     }
-
     consumer = Consumer(conf)
     consumer.subscribe(['orders'])
     
     print(f"Connecting to Kafka broker at {kafka_broker} and fetching all processed orders...", flush=True)
-    print("Press Ctrl+C to stop.\n", flush=True)
-    print("Working ...")
-    
+
     try:
             
         while True:
@@ -57,17 +50,17 @@ def fetch_all_orders():
                 else:
                     print(f"Kafka Error: {msg.error()}", flush=True)
             
-            # 1. Get the raw binary payload
+            # Get the raw binary payload
             raw_bytes = msg.value()
             
-            # 2. Create an empty Protobuf OrderResult object
+            # Create an empty Protobuf OrderResult object
             order_result = demo_pb2.OrderResult()
             
             try:
-                # 3. Parse the binary data into the object
+                # Parse the binary data into the object
                 order_result.ParseFromString(raw_bytes)
                 
-                # 4. Convert the Protobuf object into a clean, formatted JSON string
+                # Convert the Protobuf object into a clean, formatted JSON string
                 order_json = MessageToJson(order_result, preserving_proto_field_name=True, indent=2)
                 
                 print("-" * 50, flush=True)
@@ -82,7 +75,6 @@ def fetch_all_orders():
     except KeyboardInterrupt:
         print("\nStopping consumer...", flush=True)
     finally:
-        # Close down consumer to commit final offsets.
         consumer.close()
 
 if __name__ == "__main__":
