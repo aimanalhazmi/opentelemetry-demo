@@ -1,0 +1,8 @@
+              precision    recall  f1-score   support
+
+       legit      0.975     0.882     0.926    118734
+       fraud      0.206     0.578     0.304      6266
+
+    accuracy                          0.867    125000
+   macro avg      0.591     0.730     0.615    125000
+weighted avg      0.937     0.867     0.895    125000
