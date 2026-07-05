@@ -1,1 +1,1 @@
-"""fraud-detection-cnae: ML detector for the CNAE fraud comparison."""
+"""fraud-detection-ml: ML detector for the fraud comparison."""
