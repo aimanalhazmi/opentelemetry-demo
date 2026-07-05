@@ -262,6 +262,35 @@ services:
         condition: service_healthy
     logging: *logging
 
+  # ML Fraud Detection (consumes the orders topic from Kafka)
+  fraud-detection-ml:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-detection-ml
+    container_name: fraud-detection-ml
+    build:
+      context: ./src/fraud-detection-ml
+      dockerfile: Dockerfile
+    deploy:
+      resources:
+        limits:
+          memory: 500M
+    restart: unless-stopped
+    environment:
+      - KAFKA_ADDR
+      - ORDERS_TOPIC=orders
+      - MODEL_PATH=model_extended.joblib
+      - FEATURE_MODE=extended
+      - THRESHOLD=0.5
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_HTTP}
+      - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+      - OTEL_RESOURCE_ATTRIBUTES=${OTEL_RESOURCE_ATTRIBUTES},service.criticality=low
+      - OTEL_SERVICE_NAME=fraud-detection-ml
+    depends_on:
+      otel-collector:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+    logging: *logging
+
   # Frontend
   frontend:
     image: ${IMAGE_NAME}:${DEMO_VERSION}-frontend
