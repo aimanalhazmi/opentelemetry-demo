@@ -174,6 +174,15 @@ predictions = {r["order_id"]: myMechanism(r) for r in loadRecords("dataset/split
 printReport(score(predictions, loadLabels("dataset/splits/test.jsonl")), "my-approach")
 ```
 
+Both `loadRecords` and `loadLabels` take an optional `limit=N` to read only the
+first N records. Pass the same `N` to
+both so records and labels line up:
+
+```python
+records = loadRecords("dataset/splits/test.jsonl", limit=1000)
+labels = loadLabels("dataset/splits/test.jsonl", limit=1000)
+```
+
 ## Rules
 
 - A prediction is any fraud flag keyed by `order_id`. `FLAG` and `HOLD` style
