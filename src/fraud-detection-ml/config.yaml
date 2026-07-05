@@ -1,0 +1,52 @@
+mlflow:
+  tracking_uri: sqlite:///mlflow.db
+  experiment: fraud-detection-ml
+  registered_model: fraud-detection-ml
+  champion_alias: champion
+
+data:
+  train: null
+  val: null
+  test: null
+
+features:
+  mode: extended
+
+training:
+  jobs: 2
+  threshold: 0.5
+  select_metric: pr_auc
+  models:
+    - logreg
+    - random_forest
+    - xgboost
+    - ensemble
+
+hyperparameters:
+  logreg:
+    max_iter: 1000
+    solver: liblinear
+    class_weight: balanced
+  random_forest:
+    n_estimators: 300
+    max_depth: 20
+    class_weight: balanced
+    random_state: 42
+  xgboost:
+    objective: binary:logistic
+    eval_metric: aucpr
+    n_estimators: 400
+    max_depth: 5
+    learning_rate: 0.1
+    tree_method: hist
+    random_state: 42
+
+optuna:
+  enabled: false
+  target: xgboost
+  n_trials: 30
+  timeout: null
+
+serving:
+  model_cache_ttl_sec: 300
+  prediction_cache_size: 0
