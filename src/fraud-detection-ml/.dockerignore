@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+reports/
+mlflow.db
+mlartifacts/
+mlruns/
+*.joblib
+.pytest_cache/
