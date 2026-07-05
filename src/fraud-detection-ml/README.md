@@ -1,6 +1,6 @@
-# fraud-detection-cnae
+# fraud-detection-ml
 
-The ML detector for the CNAE fraud comparison: training, validation, offline
+The ML detector for the fraud comparison: training, validation, offline
 evaluation, experiment tracking, and real-time inference (HTTP endpoint + Kafka).
 Managed with [uv](https://docs.astral.sh/uv/).
 
