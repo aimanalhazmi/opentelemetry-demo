@@ -42,7 +42,7 @@ hyperparameters:
     random_state: 42
 
 optuna:
-  enabled: false
+  enabled: true
   target: xgboost
   n_trials: 30
   timeout: null
