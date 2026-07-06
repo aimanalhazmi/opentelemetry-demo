@@ -51,3 +51,51 @@ def printComparison(reports: dict) -> None:
             else:
                 row += f"{value:>10}"
         print(row)
+
+
+# Default test split shipped with fraud-shared (src/fraud-shared/dataset/splits/test.jsonl).
+defaultTestPath = Path(__file__).resolve().parent.parent / "dataset" / "splits" / "test.jsonl"
+
+
+def loadDetector(spec: str):
+    """Turn a "name=module:factory" CLI spec into (name, detector instance).
+
+    factory is any importable class or zero-arg callable that returns a Detector,
+    e.g. "ml=fraud_detection.ml_detector.detector:MLDetector".
+    """
+    from importlib import import_module
+
+    name, _, target = spec.partition("=")
+    if not target:
+        raise ValueError(f"detector spec must be name=module:factory, got {spec!r}")
+    module, _, attr = target.partition(":")
+    factory = getattr(import_module(module), attr)
+    return name, factory()
+
+
+def main() -> None:
+    """Benchmark one or more detectors on the shared test split, no code changes needed.
+
+      uv run python -m fraud_shared.benchmark \
+          --detector ml=fraud_detection.ml_detector.detector:MLDetector
+
+    Repeat --detector to compare several. Each factory is an importable Detector
+    class (or zero-arg callable). Kept lazy so fraud-shared has no hard dependency
+    on any approach; run from an env where those packages are installed.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Benchmark detectors on the shared test split.")
+    parser.add_argument("--detector", action="append", default=[], metavar="name=module:factory",
+                        help="repeatable; default: ml=fraud_detection.ml_detector.detector:MLDetector")
+    parser.add_argument("--test", default=str(defaultTestPath))
+    parser.add_argument("--limit", type=int, default=None)
+    args = parser.parse_args()
+
+    specs = args.detector or ["ml=fraud_detection.ml_detector.detector:MLDetector"]
+    detectors = dict(loadDetector(s) for s in specs)
+    benchmark(detectors, args.test, limit=args.limit)
+
+
+if __name__ == "__main__":
+    main()

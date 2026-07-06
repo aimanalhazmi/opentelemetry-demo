@@ -125,6 +125,24 @@ rule                 0.500   0.115  0.187      3      3     23      471        0
 Use `limit=N` for a quick run on the first N records (useful for approaches that
 are slow per order, such as an LLM agent).
 
+### Run from the CLI
+
+You can also benchmark without writing any code — point the harness at your
+detector by import path. The spec is `name=module:factory`, where `factory` is
+your `Detector` class (or any zero-arg callable that returns one):
+
+```bash
+cd src/fraud-shared
+uv run python -m fraud_shared.benchmark \
+    --detector ml=fraud_detection.ml_detector.detector:MLDetector \
+    --detector rule=my_package.rule_detector:RuleDetector
+```
+
+Repeat `--detector` to compare several in one table. With no `--detector` it runs
+the ML champion. Other flags: `--test path/to.jsonl` (defaults to the shipped
+test split) and `--limit N`. Your package just needs to be installed in the same
+environment; `fraud-shared` never imports it until you name it.
+
 ## Custom metrics
 
 The core columns (precision, recall, F1, confusion) are the same for everyone so
