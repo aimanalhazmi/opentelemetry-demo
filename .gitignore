@@ -65,3 +65,4 @@ test/tracetesting/tracetesting-vars.yaml
 notes.txt
 .env
 src/fraud-detection-agent/venvAgent
+.env.LLM_baseline
