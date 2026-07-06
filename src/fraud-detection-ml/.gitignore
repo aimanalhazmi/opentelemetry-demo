@@ -1,0 +1,9 @@
+*.jsonl
+model*.joblib
+__pycache__/
+*.pyc
+.venv/
+#reports/
+#mlflow.db
+mlartifacts/
+#mlruns/

@@ -106,7 +106,7 @@ from fraud_detection.ml_detector.detector import MLDetector
 
 benchmark(
     {
-        "ml": MLDetector(modelPath="model_matched.joblib", mode="extended"),
+        "ml": MLDetector(),
         "rule": MyDetector(),
     },
     "dataset/splits/test.jsonl",

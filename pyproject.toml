@@ -2,7 +2,20 @@
 name = "cnae-sose26"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "fraud-detection-ml",
+    "fraud-shared",
+]
 
 [tool.uv.workspace]
 members = ["src/fraud-shared", "src/fraud-detection-ml"]
+
+[tool.uv.sources]
+fraud-detection-ml = { workspace = true }
+fraud-shared = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+]
