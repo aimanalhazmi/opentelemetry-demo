@@ -91,14 +91,31 @@ directly (native schema, no adaptation needed -- only the training split needs
 `adapt_shared_split.py`):
 
 ```bash
+# Default: a stratified sample of 5000 records (see below for why).
 uv run python -m fraud_detection_agent.run_evaluation --test his_test.jsonl
 
-# Quick/cheap run on a subset:
+# Different sample size:
 uv run python -m fraud_detection_agent.run_evaluation --test his_test.jsonl --limit 200
+
+# Full file, no sampling:
+uv run python -m fraud_detection_agent.run_evaluation --test his_test.jsonl --limit 0
 
 # Save the JSON report alongside the printed one:
 uv run python -m fraud_detection_agent.run_evaluation --test his_test.jsonl --output report.json
 ```
+
+**`--limit` defaults to 5000, not the full file.** At the measured throughput of
+~57 orders/min (concurrency 10), 5000 orders takes **~1.5 hours** and costs
+**~$2** in DeepInfra usage, against **~36 hours and the full API cost** for all
+125,000 orders in fraud-shared's complete test split -- with no resume/checkpoint
+support, a 36-hour run also has to survive uninterrupted on a machine that won't
+sleep or lose network. The stratified sampling (below) makes 5000 a genuinely
+representative subset, not an arbitrary shortcut: a `--limit 5000` draw at the
+fixed seed produces 251 fraud + 4749 legit, a 5.02% sample fraud rate against the
+file's true 5.0136% rate -- a difference of 0.0064 percentage points. Pass
+`--limit 0` to score the full file with no sampling when you're ready to commit
+the time and cost for a final run, or any other `--limit N` for a different
+sample size.
 
 **Concurrency defaults to 10 and this is not an arbitrary choice** -- it's the
 only level tested with no measurable degradation in error rate or latency. 25

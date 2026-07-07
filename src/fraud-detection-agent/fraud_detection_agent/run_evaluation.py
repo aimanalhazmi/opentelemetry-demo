@@ -23,15 +23,20 @@ changing the number -- see AgentDetector/llm_backends.py's history for
 that testing.
 
 Usage:
-    uv run python -m fraud_detection_agent.run_evaluation --test path/to/test.jsonl
-
-    # Quick/cheap run on a subset -- stratified, not the first N lines: split
-    # into fraud/legit pools first, then draw from each in proportion to the
-    # full file's true fraud rate, so the sample's rate matches by
+    # Default: a stratified sample of 5000 records, not the full file --
+    # split into fraud/legit pools first, then draw from each in proportion
+    # to the file's true fraud rate, so the sample's rate matches by
     # construction rather than by chance. Fixed default seed (42) makes the
     # draw reproducible; override with --seed if you need a different one.
+    uv run python -m fraud_detection_agent.run_evaluation --test path/to/test.jsonl
+
+    # Different sample size:
     uv run python -m fraud_detection_agent.run_evaluation --test test.jsonl --limit 200
     uv run python -m fraud_detection_agent.run_evaluation --test test.jsonl --limit 200 --seed 7
+
+    # Full file, no sampling (--limit 0) -- ~36h at concurrency 10 on the
+    # full 125,000-order fraud-shared test split:
+    uv run python -m fraud_detection_agent.run_evaluation --test test.jsonl --limit 0
 
     # Override concurrency (CLI wins over the env var; only do this with
     # fresh evidence it's safe -- see the module docstring above):
@@ -73,6 +78,7 @@ from fraud_detection_agent.detector import AgentDetector
 
 DEFAULT_CONCURRENCY = 10          # validated safe level -- see module docstring
 DEFAULT_SEED = 42                 # fixed default so --limit draws are reproducible
+DEFAULT_LIMIT = 5000              # representative sample: ~1.5h/~$2 vs ~36h/full cost for all 125k
 ROLLING_WINDOW = 15
 KILL_SWITCH_RATE_LIMIT_RATE = 0.34   # >=34% of the last ROLLING_WINDOW outcomes rate-limited -> stop
 KILL_SWITCH_SQLITE_ERRORS = 1        # any sqlite error at all -> stop immediately, this should never happen
@@ -270,10 +276,12 @@ def parse_args() -> argparse.Namespace:
              f"docstring before raising this.",
     )
     parser.add_argument(
-        "--limit", type=int, default=None,
-        help="Score a stratified sample of N records instead of the full file: split into "
-             "fraud/legit pools first, then draw from each in proportion to the file's true "
-             "fraud rate, so the sample's rate matches by construction, not by chance.",
+        "--limit", type=int, default=DEFAULT_LIMIT,
+        help=f"Score a stratified sample of N records instead of the full file (default: "
+             f"{DEFAULT_LIMIT}): split into fraud/legit pools first, then draw from each in "
+             f"proportion to the file's true fraud rate, so the sample's rate matches by "
+             f"construction, not by chance. Pass --limit 0 to score the full file with no "
+             f"sampling.",
     )
     parser.add_argument(
         "--seed", type=int, default=DEFAULT_SEED,
@@ -286,7 +294,8 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     concurrency = args.concurrency or int(os.environ.get("AGENT_EVAL_CONCURRENCY", DEFAULT_CONCURRENCY))
-    run_evaluation(args.test, concurrency, args.limit, args.seed, args.output)
+    limit = None if args.limit == 0 else args.limit
+    run_evaluation(args.test, concurrency, limit, args.seed, args.output)
 
 
 if __name__ == "__main__":
