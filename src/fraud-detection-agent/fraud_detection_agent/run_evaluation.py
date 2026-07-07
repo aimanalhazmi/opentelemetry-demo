@@ -25,8 +25,13 @@ that testing.
 Usage:
     uv run python -m fraud_detection_agent.run_evaluation --test path/to/test.jsonl
 
-    # Quick/cheap run on a subset:
+    # Quick/cheap run on a subset -- stratified, not the first N lines: split
+    # into fraud/legit pools first, then draw from each in proportion to the
+    # full file's true fraud rate, so the sample's rate matches by
+    # construction rather than by chance. Fixed default seed (42) makes the
+    # draw reproducible; override with --seed if you need a different one.
     uv run python -m fraud_detection_agent.run_evaluation --test test.jsonl --limit 200
+    uv run python -m fraud_detection_agent.run_evaluation --test test.jsonl --limit 200 --seed 7
 
     # Override concurrency (CLI wins over the env var; only do this with
     # fresh evidence it's safe -- see the module docstring above):
@@ -38,7 +43,9 @@ Usage:
 """
 import argparse
 import json
+import math
 import os
+import random
 import sys
 import threading
 import time
@@ -65,6 +72,7 @@ from fraud_shared.scorer import printReport, score
 from fraud_detection_agent.detector import AgentDetector
 
 DEFAULT_CONCURRENCY = 10          # validated safe level -- see module docstring
+DEFAULT_SEED = 42                 # fixed default so --limit draws are reproducible
 ROLLING_WINDOW = 15
 KILL_SWITCH_RATE_LIMIT_RATE = 0.34   # >=34% of the last ROLLING_WINDOW outcomes rate-limited -> stop
 KILL_SWITCH_SQLITE_ERRORS = 1        # any sqlite error at all -> stop immediately, this should never happen
@@ -129,10 +137,65 @@ class KillSwitch:
             print(f"[kill-switch] TRIPPED: {reason} -- no new orders will be dispatched", flush=True)
 
 
-def run_evaluation(test_path: str, concurrency: int, limit: int | None, output: str | None) -> dict:
-    labels = loadLabels(test_path, limit=limit)
-    records = list(loadRecords(test_path, limit=limit))
-    print(f"[run_evaluation] Loaded {len(records)} record(s) from {test_path}", flush=True)
+def _stratified_sample(records: list, labels: dict, limit: int, seed: int) -> list:
+    """Draw `limit` records so the sample's fraud rate matches the full
+    file's true rate by construction, not by chance -- fraud_shared's own
+    loadRecords(limit=N) just takes the first N lines, which for a file
+    ordered arbitrarily w.r.t. label can land anywhere from 0% to well
+    above the true rate depending on limit and luck.
+
+    Splits into fraud/legit pools, draws round(limit * true_rate) from the
+    fraud pool and the rest from the legit pool, with a fixed seed so the
+    same --limit always draws the same records. Warns (but still proceeds)
+    if limit is so small that the expected fraud count in the sample is
+    under 1 -- roughly limit < 1/true_rate, ~20 at fraud-shared's real
+    ~5% rate -- since no integer draw can proportionally represent a rate
+    that low at that sample size.
+    """
+    fraud_pool = [r for r in records if labels.get(r["order_id"]) == 1]
+    legit_pool = [r for r in records if labels.get(r["order_id"]) == 0]
+    total = len(fraud_pool) + len(legit_pool)
+    true_rate = len(fraud_pool) / total if total else 0.0
+
+    expected_fraud = limit * true_rate
+    if expected_fraud < 1:
+        min_limit = math.ceil(1 / true_rate) if true_rate else limit
+        print(
+            f"[run_evaluation] WARNING: --limit {limit} is too small for stratified "
+            f"sampling to be meaningful at this file's true fraud rate ({true_rate:.1%}) -- "
+            f"expected fraud count in the sample is only {expected_fraud:.2f}. The drawn "
+            f"sample's fraud rate will not reliably match the full file's; use "
+            f"--limit {min_limit}+ for that.",
+            flush=True,
+        )
+
+    n_fraud = round(expected_fraud)
+    n_legit = limit - n_fraud
+
+    rng = random.Random(seed)
+    sample = rng.sample(fraud_pool, n_fraud) + rng.sample(legit_pool, n_legit)
+    rng.shuffle(sample)
+
+    sample_rate = n_fraud / limit if limit else 0.0
+    print(
+        f"[run_evaluation] Stratified sample: {n_fraud} fraud + {n_legit} legit "
+        f"(rate={sample_rate:.1%}, true rate={true_rate:.1%}, seed={seed})",
+        flush=True,
+    )
+    return sample
+
+
+def run_evaluation(test_path: str, concurrency: int, limit: int | None, seed: int, output: str | None) -> dict:
+    all_labels = loadLabels(test_path)
+    all_records = list(loadRecords(test_path))
+    print(f"[run_evaluation] Loaded {len(all_records)} record(s) from {test_path}", flush=True)
+
+    if limit is not None:
+        records = _stratified_sample(all_records, all_labels, limit, seed)
+        labels = {r["order_id"]: all_labels[r["order_id"]] for r in records}
+    else:
+        records, labels = all_records, all_labels
+
     print(f"[run_evaluation] Concurrency: {concurrency}", flush=True)
 
     detector = AgentDetector()  # defaults to DeepInfra/gpt-oss-120b unless LLM_PROVIDER overrides it
@@ -206,7 +269,16 @@ def parse_args() -> argparse.Namespace:
              f"set). 10 is the only level validated with no measurable degradation -- see the module "
              f"docstring before raising this.",
     )
-    parser.add_argument("--limit", type=int, default=None, help="Only score the first N records (for a quick/cheap run).")
+    parser.add_argument(
+        "--limit", type=int, default=None,
+        help="Score a stratified sample of N records instead of the full file: split into "
+             "fraud/legit pools first, then draw from each in proportion to the file's true "
+             "fraud rate, so the sample's rate matches by construction, not by chance.",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=DEFAULT_SEED,
+        help=f"Random seed for the --limit sample (default: {DEFAULT_SEED}, fixed for reproducibility).",
+    )
     parser.add_argument("--output", default=None, help="Write the JSON report to this path in addition to printing it.")
     return parser.parse_args()
 
@@ -214,7 +286,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     concurrency = args.concurrency or int(os.environ.get("AGENT_EVAL_CONCURRENCY", DEFAULT_CONCURRENCY))
-    run_evaluation(args.test, concurrency, args.limit, args.output)
+    run_evaluation(args.test, concurrency, args.limit, args.seed, args.output)
 
 
 if __name__ == "__main__":
