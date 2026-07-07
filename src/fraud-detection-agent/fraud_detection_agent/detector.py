@@ -24,6 +24,9 @@ Two distinct mapping steps happen in score(), not one:
      mapping point inject_capture.py already uses, not reimplemented here.
 """
 
+import sqlite3
+import threading
+
 from fraud_shared.contracts import Decision, Detector
 
 from fraud_detection_agent.agent import REFERENCE_DB_PATH, analyze_order
@@ -64,28 +67,42 @@ class AgentDetector(Detector):
         self.api_key = api_key
         self.provider = provider
         self.backend = None
-        self.conn = None
+        self._backend_lock = threading.Lock()
+        # sqlite3.Connection objects are not safe to share across threads for
+        # concurrent use -- check_same_thread=False (set by open_reference_db)
+        # only disables Python's same-thread assertion, it does not make one
+        # connection safe for concurrent queries from multiple threads. Each
+        # thread gets its own connection to the same read-only file instead;
+        # SQLite itself handles multiple independent readers on one file fine.
+        # The network backend (openai/genai HTTP clients) IS safe to share
+        # across threads, so only the connection is thread-local.
+        self._local = threading.local()
 
-    def _ensure_ready(self) -> None:
-        """Open the LLM backend and reference.db on first use. Left for
-        score()'s try/except to catch -- a missing API key or an unopenable
-        reference.db becomes a graceful error Decision from score(), not an
-        exception from construction."""
-        if self.backend is not None and self.conn is not None:
-            return
-        self.backend = make_backend(self.provider, self.api_key)
-        self.conn = open_reference_db(self.db_path or REFERENCE_DB_PATH)
+    def _ensure_ready(self) -> sqlite3.Connection:
+        """Open the LLM backend (once, shared) and this thread's reference.db
+        connection (once per thread) on first use. Left for score()'s
+        try/except to catch -- a missing API key or an unopenable reference.db
+        becomes a graceful error Decision from score(), not an exception from
+        construction."""
+        if self.backend is None:
+            with self._backend_lock:
+                if self.backend is None:  # re-check: another thread may have won the race
+                    self.backend = make_backend(self.provider, self.api_key)
+        if not hasattr(self._local, "conn"):
+            self._local.conn = open_reference_db(self.db_path or REFERENCE_DB_PATH)
+        return self._local.conn
 
     def score(self, record: dict) -> Decision:
         """Score one fraud-shared test-split record. Never raises -- a single
         bad or unreachable record (e.g. a quota error, which agent.py's own
         retry logic doesn't cover for 429s) must not abort a benchmark run
-        over the rest of the test set."""
+        over the rest of the test set. Safe to call concurrently from
+        multiple threads on the same AgentDetector instance."""
         order_id = record.get("order_id", "")
         try:
-            self._ensure_ready()
+            conn = self._ensure_ready()
             proto_order = json_order_to_proto(_to_agent_schema(record))
-            verdict = analyze_order(self.backend, self.conn, proto_order)
+            verdict = analyze_order(self.backend, conn, proto_order)
 
             reason = verdict.get("reason", "")
             if verdict.get("status") == "inconclusive":
@@ -118,5 +135,12 @@ class AgentDetector(Detector):
             )
 
     def close(self) -> None:
-        if self.conn is not None:
-            self.conn.close()
+        """Close the calling thread's reference.db connection. In a
+        multi-threaded run this only closes the connection for whichever
+        thread calls close() -- for a batch/scale-test harness that's fine,
+        since process exit reclaims every other thread's file handle;
+        call this from each worker thread if you need eager cleanup instead."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            del self._local.conn
