@@ -1,5 +1,5 @@
 """
-Importing the test datasplit from fraud_shared and running the evaluation using DeepInfra.
+Importing the test datasplit from fraud_shared and running the evaluation using DeepInfra. This works by simply running this script
 Output: input test datasplit with an additional column 'verdict' containing the LLM's prediction
 """
 
@@ -23,7 +23,7 @@ def _run():
 
     # 1. Initialize the client pointing to DeepInfra
     client = OpenAI(
-        api_key="3afpagaKpmoHDpaciHBVycTlbddcgyXy",#os.getenv("DEEPINFRA_API_KEY"),
+        api_key=os.getenv("DEEPINFRA_API_KEY"),
         base_url="https://api.deepinfra.com/v1/openai"
     )
     
@@ -135,4 +135,4 @@ def _analyze_results():
     
     
 if __name__ == "__main__":
-    _analyze_results()
+    _run()
