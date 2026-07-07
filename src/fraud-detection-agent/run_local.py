@@ -17,12 +17,14 @@ Usage:
 
 Scenario:
     A small, statistically representative SYNTHETIC training set (NOT the
-    real Kaggle dataset — see csv_to_orders.py / build_reference_db.py for
-    the real pipeline) is generated in-memory and loaded into a throwaway
-    reference.db, so the four tools have something to query. Correlations
-    roughly match the profile documented in the redesign spec (§0): higher
-    amounts, newer accounts, and night-time transactions each raise fraud
-    rate independently, and new-account + high-amount compounds sharply.
+    real dataset — see adapt_shared_split.py / build_reference_db.py for
+    the real pipeline, which builds reference.db from the fraud-shared
+    branch's canonical train.jsonl) is generated in-memory and loaded into
+    a throwaway reference.db, so the four tools have something to query.
+    Correlations roughly match the profile documented in the redesign spec
+    (§0): higher amounts, newer accounts, and night-time transactions each
+    raise fraud rate independently, and new-account + high-amount
+    compounds sharply.
 
     Two mock orders are then run through the full agent loop:
       - a clear-fraud case: a 5-day-old account, a $1500 purchase, at 3am

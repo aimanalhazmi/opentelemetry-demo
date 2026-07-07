@@ -5,9 +5,10 @@ pipeline and record the verdicts that come back.
 
 Flow:
     1. Load test orders from a JSON array (.json) or newline-delimited JSON
-       (.jsonl, e.g. test_orders.jsonl from csv_to_orders.py) file. Only the
-       input fields are injected — ground-truth labels (is_fraudulent) ride
-       along in memory for scoring but are never sent to the agent.
+       (.jsonl, e.g. the fraud-shared branch's test.jsonl after running it
+       through adapt_shared_split.py) file. Only the input fields are
+       injected — ground-truth labels (is_fraudulent) ride along in memory
+       for scoring but are never sent to the agent.
     2. Serialize each order as an OrderResult protobuf (same wire format the
        checkout service produces) and publish it to the `orders` topic.
     3. Consume the `fraud-verdicts` topic and collect every verdict that
@@ -91,7 +92,8 @@ def json_order_to_proto(order: dict) -> demo_pb2.OrderResult:
               ]
             }
 
-      - the fraud-dataset shape produced by csv_to_orders.py:
+      - the fraud-dataset shape produced by adapt_shared_split.py (from the
+        fraud-shared branch's canonical split):
             {
               "order_id": "T00123",
               "transaction_amount": 1234.56,
