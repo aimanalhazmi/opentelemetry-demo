@@ -31,7 +31,7 @@ data/
 uv sync                   # from the repo root
 ```
 
-Copy `.env.example`-style: create `src/fraud-detection-agent/.env` with at least:
+Create `src/fraud-detection-agent/.env` with at least:
 ```
 DEEPINFRA_API_KEY=...
 ```
