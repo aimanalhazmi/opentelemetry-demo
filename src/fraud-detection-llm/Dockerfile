@@ -13,6 +13,7 @@ RUN mkdir -p data
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+<<<<<<< HEAD:src/fraud-detection-agent/Dockerfile
 # fraud_detection_agent/ package -- only the modules agent.py's Kafka runtime
 # actually needs (run_local.py, inject_capture.py, build_reference_db.py,
 # detector.py etc. are dev/eval tooling, not part of this image).
@@ -33,3 +34,10 @@ COPY fraud_detection_agent/agent.py fraud_detection_agent/
 # Run as a module (not a bare script path) so fraud_detection_agent's
 # absolute imports resolve with /app on sys.path.
 CMD ["python", "-u", "-m", "fraud_detection_agent.agent"]
+=======
+# Copy your python script AND the pre-compiled demo_pb2.py file
+COPY src/ ./src/
+COPY main.py .
+
+CMD ["python", "-u", "main.py"]
+>>>>>>> LLM-baseline:src/fraud-detection-llm/Dockerfile
