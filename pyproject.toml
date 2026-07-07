@@ -5,14 +5,16 @@ requires-python = ">=3.10"
 dependencies = [
     "fraud-detection-ml",
     "fraud-shared",
+    "fraud-detection-agent",
 ]
 
 [tool.uv.workspace]
-members = ["src/fraud-shared", "src/fraud-detection-ml"]
+members = ["src/fraud-shared", "src/fraud-detection-ml", "src/fraud-detection-agent"]
 
 [tool.uv.sources]
 fraud-detection-ml = { workspace = true }
 fraud-shared = { workspace = true }
+fraud-detection-agent = { workspace = true }
 
 [dependency-groups]
 dev = [
