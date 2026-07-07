@@ -1,5 +1,6 @@
 """
-Importing the test datasplit from fraud_shared and running the evaluation using DeepInfra
+Importing the test datasplit from fraud_shared and running the evaluation using DeepInfra.
+Output: input test datasplit with an additional column 'verdict' containing the LLM's prediction
 """
 
 from dotenv import load_dotenv, find_dotenv
