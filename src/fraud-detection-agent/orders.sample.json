@@ -1,0 +1,50 @@
+[
+  {
+    "order_id": "sample-clean-001",
+    "shipping_address": {
+      "street_address": "10 Downing Street",
+      "city": "Berlin",
+      "state": "",
+      "country": "DE",
+      "zip_code": "10115"
+    },
+    "shipping_cost_usd": 8.50,
+    "items": [
+      {"product_id": "1YMWWN1N4O", "quantity": 1, "unit_price_usd": 129.99}
+    ],
+    "label": "not_fraud",
+    "reason": "Single low-value item, no prior history at this address."
+  },
+  {
+    "order_id": "sample-fraud-001",
+    "shipping_address": {
+      "street_address": "742 Evergreen Terrace",
+      "city": "Springfield",
+      "state": "IL",
+      "country": "US",
+      "zip_code": "62701"
+    },
+    "shipping_cost_usd": 15.00,
+    "items": [
+      {"product_id": "9SIQT8TOJO", "quantity": 3, "unit_price_usd": 452.50}
+    ],
+    "label": "fraud",
+    "reason": "Bulk purchase of high-value telescopes; velocity/history signals expected from seeded prior orders."
+  },
+  {
+    "order_id": "sample-ambiguous-001",
+    "shipping_address": {
+      "street_address": "1 Infinite Loop",
+      "city": "Cupertino",
+      "state": "CA",
+      "country": "US",
+      "zip_code": "95014"
+    },
+    "shipping_cost_usd": 12.00,
+    "items": [
+      {"product_id": "HQTGWGPNH4", "quantity": 1, "unit_price_usd": 1350.00}
+    ],
+    "label": "not_fraud",
+    "reason": "Single high-value item but no velocity or reshipping-hub signal; borderline case for confidence calibration."
+  }
+]

@@ -250,6 +250,16 @@ message OrderResult {
     Money shipping_cost = 3;
     Address  shipping_address = 4;
     repeated OrderItem items = 5;
+    // Field 6 intentionally left free for a future user_id field.
+
+    // Fraud-signal fields for the fraud-detection-agent evaluation pipeline.
+    // Optional: only populated by inject_capture.py on injected evaluation
+    // orders. Organic checkout traffic never sets these — the checkout
+    // service is NOT modified to populate them (account_age_days in
+    // particular has no source anywhere in the live checkout flow).
+    optional double transaction_amount = 7;
+    optional int32  account_age_days = 8;
+    optional int32  transaction_hour = 9;
 }
 
 message SendOrderConfirmationRequest {

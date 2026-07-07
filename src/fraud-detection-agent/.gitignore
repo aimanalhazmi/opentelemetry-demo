@@ -1,0 +1,6 @@
+*.db
+*.db-shm
+*.db-wal
+# data/reference.db is a 100MB+ build artifact (built by build_reference_db.py
+# from the training split) -- never commit it. data/.gitkeep keeps the
+# directory itself tracked.
