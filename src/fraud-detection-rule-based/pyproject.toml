@@ -1,0 +1,24 @@
+[project]
+name = "fraud-detection-rule-based"
+version = "0.1.0"
+description = "Rule-based fraud detector baseline for the CNAE fraud comparison."
+requires-python = ">=3.10"
+dependencies = [
+    "fraud-shared",
+    "confluent-kafka>=2.14",
+    "protobuf>=6.33",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fraud_detection_rule_based"]
+
+[tool.uv.sources]
+fraud-shared = { workspace = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
