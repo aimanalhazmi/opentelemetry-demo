@@ -87,7 +87,12 @@ class AgentDetector(Detector):
         if self.backend is None:
             with self._backend_lock:
                 if self.backend is None:  # re-check: another thread may have won the race
-                    self.backend = make_backend(self.provider, self.api_key)
+                    # default="deepinfra": Gemini's daily quota makes it
+                    # unusable for real batch evaluation, so an unset
+                    # LLM_PROVIDER should not silently pick a provider that
+                    # can't sustain this workload. Gemini stays fully
+                    # available via an explicit provider= or LLM_PROVIDER=gemini.
+                    self.backend = make_backend(self.provider, self.api_key, default="deepinfra")
         if not hasattr(self._local, "conn"):
             self._local.conn = open_reference_db(self.db_path or REFERENCE_DB_PATH)
         return self._local.conn

@@ -206,11 +206,16 @@ class DeepInfraBackend:
             })
 
 
-def make_backend(provider: str | None = None, api_key: str | None = None):
+def make_backend(provider: str | None = None, api_key: str | None = None, default: str = "gemini"):
     """Build the configured LLM backend. LLM_PROVIDER env var selects it
-    ("gemini", default, or "deepinfra"); pass provider= to override
-    explicitly (e.g. for a side-by-side comparison script)."""
-    provider = (provider or os.environ.get("LLM_PROVIDER", "gemini")).strip().lower()
+    ("gemini" or "deepinfra"); pass provider= to override explicitly (e.g.
+    for a side-by-side comparison script). `default` is what's used when
+    neither provider= nor LLM_PROVIDER is set -- callers for whom Gemini's
+    daily quota makes it unusable (e.g. batch evaluation) should pass
+    default="deepinfra" rather than relying on this function's own
+    fallback, so a missing LLM_PROVIDER doesn't silently pick a provider
+    that can't sustain the actual workload."""
+    provider = (provider or os.environ.get("LLM_PROVIDER", default)).strip().lower()
     if provider == "gemini":
         return GeminiBackend(api_key=api_key)
     if provider == "deepinfra":
