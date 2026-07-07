@@ -136,7 +136,12 @@ class DeepInfraBackend:
         if not api_key:
             raise RuntimeError("DEEPINFRA_API_KEY environment variable is not set")
         self.model = model or os.environ.get("DEEPINFRA_MODEL", DEFAULT_DEEPINFRA_MODEL)
-        self._client = openai.OpenAI(api_key=api_key, base_url=DEEPINFRA_BASE_URL)
+        # Explicit timeout, not the SDK default (600s) -- at 5,000+ order scale
+        # a single hung request stalling a worker thread for up to 10 minutes
+        # is a real tail-latency risk. 60s is well above the ~15-35s per-round
+        # latencies observed in testing (including under concurrency), so this
+        # only bounds genuine hangs, it doesn't touch normal request timing.
+        self._client = openai.OpenAI(api_key=api_key, base_url=DEEPINFRA_BASE_URL, timeout=60.0)
 
     def build_messages(self, system_prompt: str, order_dict: dict) -> list:
         return [
