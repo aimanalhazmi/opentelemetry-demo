@@ -44,6 +44,13 @@ model if you want a different one than the validated default.
 
 ## Pipeline
 
+All commands below assume you're in this directory (`cd src/fraud-detection-agent`
+from the repo root) -- every relative path in this pipeline, including
+`--db data/reference.db`, is resolved from here. `uv run` still works correctly
+run this way; it discovers the workspace root on its own. Running these from the
+repo root instead will "succeed" but silently write `reference.db` to the wrong
+place (the repo root, not here), which `AgentDetector` will never find.
+
 **1. Get fraud-shared's canonical split** (same split every approach trains/tests
 on):
 ```bash

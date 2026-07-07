@@ -4,3 +4,8 @@
 # data/reference.db is a 100MB+ build artifact (built by build_reference_db.py
 # from the training split) -- never commit it. data/.gitkeep keeps the
 # directory itself tracked.
+
+# Intermediate pipeline artifacts from the README's documented steps
+# (fraud-shared's raw split files, the adapted training split) -- these are
+# 70-150MB+ each, regenerable from origin/fraud-shared, never commit them.
+*.jsonl
