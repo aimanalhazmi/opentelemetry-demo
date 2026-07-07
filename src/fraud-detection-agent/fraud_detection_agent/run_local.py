@@ -7,10 +7,10 @@ required.
 Usage:
     # Option 1: .env file
     echo "GEMINI_API_KEY=your-key" > .env
-    python run_local.py
+    python -m fraud_detection_agent.run_local
 
     # Option 2: inline
-    GEMINI_API_KEY=your-key python run_local.py
+    GEMINI_API_KEY=your-key python -m fraud_detection_agent.run_local
 
     # Clean up the test DB afterwards
     rm -f fraud_test_reference.db*
@@ -52,11 +52,11 @@ if not os.environ.get("GEMINI_API_KEY"):
 
 from google import genai
 
-import demo_pb2
-from agent import REFERENCE_DB_PATH, analyze_order
-from build_reference_db import init_db as init_reference_db
-from build_reference_db import load_into_db, print_summary
-from tools import open_reference_db
+from fraud_detection_agent import demo_pb2
+from fraud_detection_agent.agent import REFERENCE_DB_PATH, analyze_order
+from fraud_detection_agent.build_reference_db import init_db as init_reference_db
+from fraud_detection_agent.build_reference_db import load_into_db, print_summary
+from fraud_detection_agent.tools import open_reference_db
 
 
 # ---------------------------------------------------------------------------

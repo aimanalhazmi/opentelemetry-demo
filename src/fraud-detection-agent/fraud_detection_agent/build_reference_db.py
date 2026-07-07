@@ -16,7 +16,7 @@ swapped/wrong-file argument regardless of what either file is named.
 --test is never loaded into reference.db, only read to compute this check.
 
 Usage:
-    python build_reference_db.py --train train_orders.jsonl --test test_orders.jsonl --db reference.db
+    python -m fraud_detection_agent.build_reference_db --train train_orders.jsonl --test test_orders.jsonl --db data/reference.db
 """
 
 import argparse
@@ -25,7 +25,7 @@ import os
 import sqlite3
 import sys
 
-from risk_bands import (
+from fraud_detection_agent.risk_bands import (
     all_amount_bands,
     all_tenure_bands,
     amount_band_bounds,

@@ -8,8 +8,8 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
 
-import demo_pb2
-from tools import TOOL_DECLARATIONS, dispatch, open_reference_db
+from fraud_detection_agent import demo_pb2
+from fraud_detection_agent.tools import TOOL_DECLARATIONS, dispatch, open_reference_db
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -19,13 +19,17 @@ MODEL = "gemini-2.5-flash"
 MAX_TOOL_ROUNDS = 6      # hard cap on agentic loop iterations per order
 VERDICT_TOPIC = "fraud-verdicts"
 
-# Default resolves relative to this file's location (not the process's cwd),
-# so the agent finds data/reference.db regardless of where/how it's launched
-# (e.g. `python agent.py` from another directory, or a different WORKDIR in
-# a future container layout). Still fully overridable via env var.
-_AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Default resolves relative to this package's parent directory (not the
+# process's cwd, and not this file's own directory -- this file lives in
+# fraud_detection_agent/, one level below data/), so the agent finds
+# data/reference.db regardless of where/how it's launched (e.g.
+# `python -m fraud_detection_agent.agent` from another directory, or a
+# different WORKDIR in a future container layout). Still fully overridable
+# via env var.
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+_PROJECT_ROOT = os.path.dirname(_PACKAGE_DIR)
 REFERENCE_DB_PATH = os.environ.get(
-    "REFERENCE_DB_PATH", os.path.join(_AGENT_DIR, "data", "reference.db")
+    "REFERENCE_DB_PATH", os.path.join(_PROJECT_ROOT, "data", "reference.db")
 )
 
 SYSTEM_PROMPT = """

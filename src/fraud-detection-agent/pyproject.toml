@@ -1,0 +1,22 @@
+[project]
+name = "fraud-detection-agent"
+version = "0.1.0"
+description = "ReAct LLM fraud detection agent for the CNAE fraud comparison (rule vs ML vs agent)."
+requires-python = ">=3.10"
+dependencies = [
+    "fraud-shared",
+    "confluent-kafka>=2.14",
+    "google-genai>=2.9",
+    "protobuf>=6.33",
+    "python-dotenv>=1.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fraud_detection_agent"]
+
+[tool.uv.sources]
+fraud-shared = { workspace = true }

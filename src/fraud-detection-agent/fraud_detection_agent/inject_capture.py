@@ -24,12 +24,12 @@ LEAKAGE GUARD: this script is meant to inject the held-out test split only
 reference.db. See the redesign spec, §3.
 
 Usage:
-    python inject_capture.py --orders orders.sample.json
-    python inject_capture.py --orders test_orders.jsonl --timeout 90 --output results.json
+    python -m fraud_detection_agent.inject_capture --orders orders.sample.json
+    python -m fraud_detection_agent.inject_capture --orders test_orders.jsonl --timeout 90 --output results.json
 
     # Config via env vars instead of flags:
     KAFKA_BROKER=localhost:9092 ORDERS_TOPIC=orders VERDICT_TOPIC=fraud-verdicts \\
-        CAPTURE_TIMEOUT_SECONDS=60 python inject_capture.py --orders orders.sample.json
+        CAPTURE_TIMEOUT_SECONDS=60 python -m fraud_detection_agent.inject_capture --orders orders.sample.json
 """
 
 import argparse
@@ -43,7 +43,7 @@ import uuid
 
 from confluent_kafka import Consumer, KafkaError, Producer
 
-import demo_pb2
+from fraud_detection_agent import demo_pb2
 
 # ---------------------------------------------------------------------------
 # Defaults (overridable via CLI args or env vars; CLI args win)
@@ -115,7 +115,13 @@ def json_order_to_proto(order: dict) -> demo_pb2.OrderResult:
     order_id = order["order_id"]
     tracking_id = order.get("shipping_tracking_id") or f"TRACK-{order_id[-8:].upper()}"
 
-    addr = order.get("shipping_address", {})
+    addr = order.get("shipping_address")
+    if not isinstance(addr, dict):
+        # The fraud-dataset shape carries shipping_address as a plain string
+        # (passthrough from fraud-shared's native records, for other
+        # detection mechanisms) -- not the structured {street_address, ...}
+        # shape this proto field expects. Nothing here consumes it either way.
+        addr = {}
     shipping_address = demo_pb2.Address(
         street_address=addr.get("street_address", ""),
         city=addr.get("city", ""),

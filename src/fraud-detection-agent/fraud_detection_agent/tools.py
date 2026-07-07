@@ -2,7 +2,7 @@ import sqlite3
 
 from google.genai import types
 
-from risk_bands import (
+from fraud_detection_agent.risk_bands import (
     amount_band,
     amount_band_bounds,
     hour_window,

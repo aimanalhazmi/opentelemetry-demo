@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""
+detector.py — Detector-compatible wrapper around the ReAct fraud agent.
+
+Implements fraud_shared.contracts.Detector.score(record) -> Decision so this
+agent can run through fraud_shared.benchmark.benchmark() alongside the rule
+engine, XGBoost, and plain-LLM approaches, once merged into `benchmarking`.
+Not wired into fraud-agent-core's own Kafka runtime (agent.py's run()) --
+this is purely the benchmark-harness adapter.
+
+Two distinct mapping steps happen in score(), not one:
+  1. fraud_shared.loader.loadRecords() (what fraud_shared.benchmark.benchmark()
+     actually calls) hands score() a record straight off fraud-shared's
+     native test.jsonl -- "amount"/"m_account_age_days" field names, label
+     already stripped. This is NOT the schema adapt_shared_split.py
+     produces: that script's output is for the static files
+     build_reference_db.py/inject_capture.py consume and always carries a
+     label, which loadRecords() deliberately never includes (see its
+     docstring -- a mechanism must never see the answer). _to_agent_schema()
+     below mirrors adapt_shared_split.py's rename-only field mapping;
+     keep the two in sync if fraud-shared's schema ever changes.
+  2. inject_capture.py's json_order_to_proto turns our schema into the
+     OrderResult proto agent.analyze_order() expects -- reused as-is, same
+     mapping point inject_capture.py already uses, not reimplemented here.
+"""
+
+import os
+
+from fraud_shared.contracts import Decision, Detector
+from google import genai
+
+from fraud_detection_agent.agent import REFERENCE_DB_PATH, analyze_order
+from fraud_detection_agent.inject_capture import json_order_to_proto
+from fraud_detection_agent.tools import open_reference_db
+
+# Rename-only fields between fraud-shared's native schema and ours
+# (order_id/transaction_hour are already spelled the same in both).
+# Source of truth for this mapping: adapt_shared_split.py.
+_FIELD_RENAMES = {"amount": "transaction_amount", "m_account_age_days": "account_age_days"}
+
+# agent.py's verdict carries a categorical confidence (low/medium/high);
+# Decision wants a float. Fixed, documented mapping -- not a calibrated
+# probability, the agent never produces one.
+_CONFIDENCE_TO_FLOAT = {"low": 0.34, "medium": 0.67, "high": 1.0}
+
+
+def _to_agent_schema(record: dict) -> dict:
+    """Rename fraud-shared's native field names to what json_order_to_proto expects."""
+    renamed = dict(record)
+    for src, dst in _FIELD_RENAMES.items():
+        if src in renamed:
+            renamed[dst] = renamed.pop(src)
+    return renamed
+
+
+class AgentDetector(Detector):
+    """Wraps agent.analyze_order() behind the shared Detector interface."""
+
+    name = "agent"
+
+    def __init__(self, db_path: str | None = None, api_key: str | None = None):
+        # No I/O here -- factory() (bare AgentDetector()) must never fail.
+        # client/conn are opened lazily on first score() call, matching
+        # MLDetector's lazy model load.
+        self.db_path = db_path
+        self.api_key = api_key
+        self.client = None
+        self.conn = None
+
+    def _ensure_ready(self) -> None:
+        """Open the Gemini client and reference.db on first use. Left for
+        score()'s try/except to catch -- a missing GEMINI_API_KEY or an
+        unopenable reference.db becomes a graceful error Decision from
+        score(), not an exception from construction."""
+        if self.client is not None and self.conn is not None:
+            return
+        api_key = self.api_key or os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY is not set -- required to run the LLM agent detector."
+            )
+        self.client = genai.Client(api_key=api_key)
+        self.conn = open_reference_db(self.db_path or REFERENCE_DB_PATH)
+
+    def score(self, record: dict) -> Decision:
+        """Score one fraud-shared test-split record. Never raises -- a single
+        bad or unreachable record (e.g. a Gemini quota error, which agent.py's
+        own retry logic doesn't cover for 429s) must not abort a benchmark run
+        over the rest of the test set."""
+        order_id = record.get("order_id", "")
+        try:
+            self._ensure_ready()
+            proto_order = json_order_to_proto(_to_agent_schema(record))
+            verdict = analyze_order(self.client, self.conn, proto_order)
+            return Decision(
+                orderId=verdict.get("order_id", order_id),
+                isFraud=bool(verdict.get("is_fraudulent", False)),
+                confidence=_CONFIDENCE_TO_FLOAT.get(verdict.get("confidence"), 0.0),
+                reason=verdict.get("reason", ""),
+                detector=self.name,
+            )
+        except Exception as e:
+            return Decision(
+                orderId=order_id,
+                isFraud=False,
+                confidence=0.0,
+                reason=f"agent detector failed: {e}",
+                detector=self.name,
+            )
+
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
