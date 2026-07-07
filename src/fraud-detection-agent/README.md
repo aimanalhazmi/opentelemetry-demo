@@ -134,10 +134,19 @@ The runner has a live kill-switch: it tracks a rolling window of outcomes and
 stops dispatching new orders (letting in-flight ones finish) if the rate-limit
 error rate spikes or a SQLite error occurs at all -- a real evaluation run
 should fail loudly and stop, not silently degrade into a wall of errors. The
-printed and saved report includes a `diagnostics` breakdown (success /
-inconclusive / rate_limited / sqlite_error / other_error counts) alongside the
+printed and saved report includes a `diagnostics_*` breakdown
+(`diagnostics_success` / `diagnostics_inconclusive` / `diagnostics_rate_limited`
+/ `diagnostics_sqlite_error` / `diagnostics_other_error` counts) alongside the
 usual precision/recall/F1/confusion matrix, plus `stopped_early` /
-`stop_reason` if the kill-switch tripped.
+`stop_reason` if the kill-switch tripped. These are flat scalar fields (not a
+nested dict) specifically so the report can be passed straight into
+`fraud_shared.benchmark.printComparison()` alongside the ML/rule detectors'
+reports without crashing.
+
+`--output` saves the report as `{"agent": {...}}`, matching
+`fraud_shared.benchmark.benchmark()`'s `{detector_name: report}` shape --
+load it the same way you'd load a `benchmark()` result to compare against
+the other approaches, no unwrapping needed.
 
 Verdicts the model couldn't resolve (empty or unparseable final response, even
 after one retry) are never silently treated as "not fraudulent" -- `AgentDetector`

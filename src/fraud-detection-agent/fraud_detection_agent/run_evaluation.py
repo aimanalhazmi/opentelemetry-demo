@@ -250,7 +250,14 @@ def run_evaluation(test_path: str, concurrency: int, limit: int | None, seed: in
         print(f"[run_evaluation] Scored {len(predictions)}/{len(records)} before stopping.", flush=True)
 
     report = score(predictions, labels)
-    report["diagnostics"] = diagnostics
+    # Flattened into scalar diagnostics_<outcome> fields (not a nested dict) so this
+    # report can be passed straight into fraud_shared.benchmark.printComparison()
+    # alongside other detectors' reports -- printComparison formats every non-core
+    # key with `{value:>10}`, which raises TypeError on a dict value. Flattening
+    # keeps every count (nothing is dropped), just reshaped to match the same
+    # scalar-extra-key convention the ML detector's pr_auc/roc_auc already use.
+    for outcome, count in diagnostics.items():
+        report[f"diagnostics_{outcome}"] = count
     report["elapsed_seconds"] = round(elapsed, 1)
     report["orders_per_minute"] = round(len(predictions) / elapsed * 60, 1) if elapsed else 0.0
     report["stopped_early"] = kill_switch.stop_event.is_set()
@@ -259,8 +266,11 @@ def run_evaluation(test_path: str, concurrency: int, limit: int | None, seed: in
     printReport(report, name="agent")
 
     if output:
+        # Wrapped as {detector_name: report}, matching fraud_shared.benchmark.benchmark()'s
+        # {name: report} shape -- so a colleague comparing mechanisms can load this file
+        # and the ML/rule benchmark() output the same way, no unwrapping special-case needed.
         with open(output, "w") as f:
-            json.dump(report, f, indent=2)
+            json.dump({detector.name: report}, f, indent=2)
         print(f"[run_evaluation] Wrote report to {output}", flush=True)
 
     return report
