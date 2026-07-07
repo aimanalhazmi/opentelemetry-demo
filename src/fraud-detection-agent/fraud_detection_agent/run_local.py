@@ -12,6 +12,9 @@ Usage:
     # Option 2: inline
     GEMINI_API_KEY=your-key python -m fraud_detection_agent.run_local
 
+    # Against DeepInfra instead of Gemini (see llm_backends.py):
+    LLM_PROVIDER=deepinfra DEEPINFRA_API_KEY=your-key python -m fraud_detection_agent.run_local
+
     # Clean up the test DB afterwards
     rm -f fraud_test_reference.db*
 
@@ -44,18 +47,19 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-if not os.environ.get("GEMINI_API_KEY"):
+_PROVIDER = os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
+_REQUIRED_KEY = {"gemini": "GEMINI_API_KEY", "deepinfra": "DEEPINFRA_API_KEY"}.get(_PROVIDER)
+if _REQUIRED_KEY and not os.environ.get(_REQUIRED_KEY):
     sys.exit(
-        "Error: GEMINI_API_KEY is not set.\n"
+        f"Error: {_REQUIRED_KEY} is not set (LLM_PROVIDER={_PROVIDER}).\n"
         "Add it to a .env file or export it before running."
     )
-
-from google import genai
 
 from fraud_detection_agent import demo_pb2
 from fraud_detection_agent.agent import REFERENCE_DB_PATH, analyze_order
 from fraud_detection_agent.build_reference_db import init_db as init_reference_db
 from fraud_detection_agent.build_reference_db import load_into_db, print_summary
+from fraud_detection_agent.llm_backends import make_backend
 from fraud_detection_agent.tools import open_reference_db
 
 
@@ -164,8 +168,9 @@ def main() -> None:
 
     _build_seeded_reference_db(REFERENCE_DB_PATH)
 
-    conn   = open_reference_db(REFERENCE_DB_PATH)
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    conn    = open_reference_db(REFERENCE_DB_PATH)
+    backend = make_backend()
+    print(f"Provider: {backend.name}  Model: {backend.model}\n")
 
     all_correct = True
     for case in MOCK_ORDERS:
@@ -177,18 +182,23 @@ def main() -> None:
         print("-" * 60)
 
         t0 = time.time()
-        verdict = analyze_order(client, conn, order)
+        verdict = analyze_order(backend, conn, order)
         elapsed = round(time.time() - t0, 2)
 
         print(json.dumps(verdict, indent=2))
         print(f"Elapsed: {elapsed}s")
 
         expected_fraud = case["label"] == "clear-fraud"
-        got_fraud = bool(verdict.get("is_fraudulent"))
-        status = "MATCH" if got_fraud == expected_fraud else "MISMATCH"
-        if status == "MISMATCH":
+        if verdict.get("status") == "inconclusive":
+            status = "INCONCLUSIVE"
             all_correct = False
-        print(f"Expected is_fraudulent={expected_fraud}, got {got_fraud} -> {status}")
+            print(f"Expected is_fraudulent={expected_fraud}, got INCONCLUSIVE -> {status}")
+        else:
+            got_fraud = bool(verdict.get("is_fraudulent"))
+            status = "MATCH" if got_fraud == expected_fraud else "MISMATCH"
+            if status == "MISMATCH":
+                all_correct = False
+            print(f"Expected is_fraudulent={expected_fraud}, got {got_fraud} -> {status}")
 
     conn.close()
 

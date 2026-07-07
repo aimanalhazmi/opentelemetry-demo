@@ -7,6 +7,7 @@ dependencies = [
     "fraud-shared",
     "confluent-kafka>=2.14",
     "google-genai>=2.9",
+    "openai>=2.44",
     "protobuf>=6.33",
     "python-dotenv>=1.2",
 ]

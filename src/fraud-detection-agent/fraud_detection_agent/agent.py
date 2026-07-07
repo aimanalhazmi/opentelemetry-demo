@@ -5,17 +5,15 @@ import time
 
 from confluent_kafka import Consumer, KafkaError, Producer
 from dotenv import load_dotenv
-from google import genai
-from google.genai import errors, types
 
 from fraud_detection_agent import demo_pb2
-from fraud_detection_agent.tools import TOOL_DECLARATIONS, dispatch, open_reference_db
+from fraud_detection_agent.llm_backends import make_backend
+from fraud_detection_agent.tools import dispatch, open_reference_db
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-MODEL = "gemini-2.5-flash"
 MAX_TOOL_ROUNDS = 6      # hard cap on agentic loop iterations per order
 VERDICT_TOPIC = "fraud-verdicts"
 
@@ -109,49 +107,15 @@ def _extract_signal_fields(order) -> dict | None:
     }
 
 
-# ---------------------------------------------------------------------------
-# Gemini helpers
-# ---------------------------------------------------------------------------
-
-def _call_gemini(client: genai.Client, contents: list, config) -> types.GenerateContentResponse:
-    """Call Gemini with exponential backoff on 503 overload errors."""
-    max_retries = 4
-    for attempt in range(max_retries):
-        try:
-            return client.models.generate_content(
-                model=MODEL,
-                contents=contents,
-                config=config,
-            )
-        except errors.ServerError:
-            if attempt == max_retries - 1:
-                raise
-            wait = 2 ** attempt
-            print(f"[agent] Gemini 503 — retrying in {wait}s (attempt {attempt + 1})", flush=True)
-            time.sleep(wait)
-
-
-def _safe_candidate_content(response: types.GenerateContentResponse):
-    """
-    Return the first candidate's Content, or None if the response has no
-    usable content (e.g. safety-blocked, recitation-blocked, or an otherwise
-    empty finish with no candidates/parts).
-    """
-    if not response.candidates:
-        return None
-    content = response.candidates[0].content
-    if content is None or not content.parts:
-        return None
-    return content
-
-
-def _extract_text(content: types.Content) -> str:
-    """Pull all text parts from a Content object into a single string."""
-    return "".join(p.text for p in content.parts if p.text)
-
-
 def _fallback_verdict(order_id: str, reason: str) -> dict:
-    """Safe default verdict used whenever the agent cannot produce a real one."""
+    """
+    Safe default verdict for cases that are legitimately, deliberately
+    "not fraudulent" -- e.g. an order with no fraud-signal fields to
+    evaluate at all. This is a real business decision (see SYSTEM_PROMPT's
+    "default to false when evidence is ambiguous"), NOT what to use when
+    the model failed to produce an answer -- see _inconclusive_verdict for
+    that case, which must never be conflated with a confident negative.
+    """
     return {
         "order_id":      order_id,
         "is_fraudulent": False,
@@ -161,11 +125,46 @@ def _fallback_verdict(order_id: str, reason: str) -> dict:
     }
 
 
+def _inconclusive_verdict(order_id: str, reason: str) -> dict:
+    """
+    Verdict for when the model could not produce a resolvable answer, even
+    after one retry (empty/unparseable final response, or the tool loop
+    ran out without concluding). is_fraudulent is None, not False: this is
+    NOT a "not fraudulent" prediction, it's "the model failed to answer".
+    Silently resolving this to False would mean every unresolved case is
+    scored as a confident negative -- for a true fraud order caught in
+    this state, that's a guaranteed miss with no visibility into why.
+    Callers (Kafka consumers, the Detector benchmark wrapper, dashboards)
+    must check status == "inconclusive" and route these to human review /
+    a re-run rather than trusting is_fraudulent as a real prediction.
+    """
+    return {
+        "order_id":      order_id,
+        "is_fraudulent": None,
+        "confidence":    "low",
+        "reason":        reason,
+        "signals":       [],
+        "status":        "inconclusive",
+    }
+
+
+def _finalize(verdict: dict, backend, tools_used: list, usage: dict) -> dict:
+    """Attach the bookkeeping fields every verdict carries, regardless of
+    which branch of analyze_order() produced it."""
+    verdict["tools_used"]  = list(dict.fromkeys(tools_used))
+    verdict["analyzed_at"] = int(time.time())
+    verdict["provider"]    = backend.name
+    verdict["usage"]       = usage
+    return verdict
+
+
 _VALID_CONFIDENCE = {"low", "medium", "high"}
 
 
-def _parse_verdict(text: str, order_id: str) -> dict:
-    """Extract and validate the JSON verdict from the model's final text response."""
+def _try_parse_verdict(text: str, order_id: str) -> dict | None:
+    """Extract and validate the JSON verdict from the model's final text
+    response. Returns None on failure (caller decides whether to retry)
+    instead of silently resolving to a fallback verdict."""
     try:
         cleaned = text.strip()
         # Strip markdown code fences if the model added them
@@ -196,7 +195,7 @@ def _parse_verdict(text: str, order_id: str) -> dict:
         return verdict
     except Exception as e:
         print(f"[agent] Verdict JSON parse failed: {e}\nRaw text: {text!r}", flush=True)
-        return _fallback_verdict(order_id, f"Verdict could not be parsed from model output: {e}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +203,7 @@ def _parse_verdict(text: str, order_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def analyze_order(
-    client: genai.Client,
+    backend,
     conn: sqlite3.Connection,
     order,
 ) -> dict:
@@ -216,7 +215,14 @@ def analyze_order(
       2. Execute any tool calls the model requests.
       3. Feed results back; repeat until the model emits a final JSON verdict.
 
-    Returns a verdict dict ready to publish to the fraud-verdicts Kafka topic.
+    `backend` is any of llm_backends.py's provider backends (Gemini,
+    DeepInfra, ...) -- this function drives every provider identically
+    through backend.build_messages()/call()/append_tool_results(); no
+    provider-specific wire format appears here.
+
+    Returns a verdict dict ready to publish to the fraud-verdicts Kafka
+    topic, always carrying "provider" and "usage" (real input/output token
+    counts summed across every round) alongside the fraud verdict fields.
     """
     signal_fields = _extract_signal_fields(order)
     if signal_fields is None:
@@ -226,106 +232,116 @@ def analyze_order(
             "— these are only populated on injected evaluation orders, not organic "
             "checkout traffic. Cannot compute fraud signals.",
         )
-        verdict["tools_used"]  = []
-        verdict["analyzed_at"] = int(time.time())
-        return verdict
+        return _finalize(verdict, backend, [], {"input_tokens": 0, "output_tokens": 0})
 
     order_dict = {"order_id": order.order_id, **signal_fields}
-    contents = [
-        types.Content(
-            role="user",
-            parts=[types.Part(text=f"Analyze this transaction for fraud:\n\n{json.dumps(order_dict, indent=2)}")],
-        )
-    ]
-
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT,
-        tools=[TOOL_DECLARATIONS],
-        temperature=0.0,
-    )
+    messages = backend.build_messages(SYSTEM_PROMPT, order_dict)
 
     tools_used: list[str] = []
+    total_usage = {"input_tokens": 0, "output_tokens": 0}
+
+    def _accumulate(t) -> None:
+        total_usage["input_tokens"]  += t.usage["input_tokens"]
+        total_usage["output_tokens"] += t.usage["output_tokens"]
 
     for round_num in range(MAX_TOOL_ROUNDS):
-        response = _call_gemini(client, contents, config)
+        turn = backend.call(messages)
 
-        content = _safe_candidate_content(response)
-        if content is None:
-            finish_reason = (
-                response.candidates[0].finish_reason
-                if response.candidates else "NO_CANDIDATES"
-            )
+        if turn is None:
+            # No usable content at all (e.g. safety block, empty response with
+            # no candidates). Give the model one more chance with the exact
+            # same context before giving up -- this is not evidence of
+            # "not fraudulent", so it must not resolve to that silently.
             print(
                 f"[agent] WARNING: model returned no usable content for "
-                f"order {order.order_id} (round={round_num + 1}, "
-                f"finish_reason={finish_reason})",
+                f"order {order.order_id} (round={round_num + 1}, provider={backend.name}) "
+                f"-- retrying once",
                 flush=True,
             )
-            verdict = _fallback_verdict(
-                order.order_id,
-                "Analysis incomplete: model returned no usable content.",
-            )
-            verdict["tools_used"]  = list(dict.fromkeys(tools_used))
-            verdict["analyzed_at"] = int(time.time())
-            return verdict
+            turn = backend.call(messages)
+            if turn is None:
+                verdict = _inconclusive_verdict(
+                    order.order_id,
+                    "Model returned no usable content, even after a retry with the "
+                    "same context -- marked inconclusive rather than resolved to "
+                    "not-fraudulent.",
+                )
+                return _finalize(verdict, backend, tools_used, total_usage)
+            print(f"[agent] Retry succeeded for order {order.order_id}", flush=True)
 
-        # Append the model's turn to the conversation history
-        contents.append(content)
+        _accumulate(turn)
 
-        # Collect function calls from this turn (Gemini may batch several)
-        function_calls = [p.function_call for p in content.parts if p.function_call]
-
-        if not function_calls:
-            # No tool calls — model has emitted its final verdict
+        if not turn.tool_calls:
+            # No tool calls — model claims to have emitted its final verdict.
+            # Try to parse it; an empty/malformed "final answer" is a real
+            # failure mode (seen in production against DeepInfra-served
+            # models), not evidence the order is clean -- retry once before
+            # giving up, same principle as the no-content case above.
+            verdict = _try_parse_verdict(turn.text, order.order_id)
+            if verdict is None:
+                print(
+                    f"[agent] WARNING: unparseable final response for order "
+                    f"{order.order_id} (round={round_num + 1}, provider={backend.name}) "
+                    f"-- retrying once",
+                    flush=True,
+                )
+                retry_turn = backend.call(messages)
+                if retry_turn is not None:
+                    _accumulate(retry_turn)
+                if retry_turn is None or retry_turn.tool_calls:
+                    # Retry produced nothing usable, or decided it needed more
+                    # tools after all -- either way we can't cleanly resolve
+                    # this within a single bounded retry. Inconclusive, not false.
+                    verdict = _inconclusive_verdict(
+                        order.order_id,
+                        "Model's final response could not be parsed as JSON, and "
+                        "the retry did not produce a parseable answer either -- "
+                        "marked inconclusive rather than resolved to not-fraudulent.",
+                    )
+                    return _finalize(verdict, backend, tools_used, total_usage)
+                verdict = _try_parse_verdict(retry_turn.text, order.order_id)
+                if verdict is None:
+                    verdict = _inconclusive_verdict(
+                        order.order_id,
+                        "Model's final response could not be parsed as JSON, even "
+                        "after a retry -- marked inconclusive rather than resolved "
+                        f"to not-fraudulent. Raw retry text: {retry_turn.text!r}",
+                    )
+                    return _finalize(verdict, backend, tools_used, total_usage)
+                print(f"[agent] Retry succeeded for order {order.order_id}", flush=True)
             break
 
         # Execute every tool call and collect responses
-        response_parts = []
-        for fc in function_calls:
-            args = dict(fc.args)
+        results = []
+        for tc in turn.tool_calls:
             print(
                 f"[agent] round={round_num + 1} "
                 f"order_id={order.order_id} "
-                f"tool={fc.name} args={args}",
+                f"tool={tc['name']} args={tc['args']}",
                 flush=True,
             )
-            tools_used.append(fc.name)
+            tools_used.append(tc["name"])
+            results.append(dispatch(tc["name"], tc["args"], conn=conn))
 
-            result = dispatch(fc.name, args, conn=conn)
-
-            response_parts.append(
-                types.Part(
-                    function_response=types.FunctionResponse(
-                        name=fc.name,
-                        response=result,
-                    )
-                )
-            )
-
-        contents.append(types.Content(role="user", parts=response_parts))
+        backend.append_tool_results(messages, turn.tool_calls, results)
 
     else:
-        # Loop exhausted without a verdict — return a safe fallback
+        # Loop exhausted without a verdict -- the model never concluded, not
+        # that it concluded "not fraudulent". Inconclusive, not false.
         print(
             f"[agent] WARNING: MAX_TOOL_ROUNDS ({MAX_TOOL_ROUNDS}) reached "
             f"for order {order.order_id}",
             flush=True,
         )
-        return {
-            "order_id":      order.order_id,
-            "is_fraudulent": False,
-            "confidence":    "low",
-            "reason":        "Analysis incomplete: tool loop limit reached.",
-            "signals":       [],
-            "tools_used":    tools_used,
-            "analyzed_at":   int(time.time()),
-        }
+        verdict = _inconclusive_verdict(
+            order.order_id,
+            f"Tool loop limit ({MAX_TOOL_ROUNDS} rounds) reached without a "
+            "resolvable verdict -- marked inconclusive rather than resolved "
+            "to not-fraudulent.",
+        )
+        return _finalize(verdict, backend, tools_used, total_usage)
 
-    verdict = _parse_verdict(_extract_text(content), order.order_id)
-    # Deduplicate tool names while preserving call order
-    verdict["tools_used"]  = list(dict.fromkeys(tools_used))
-    verdict["analyzed_at"] = int(time.time())
-    return verdict
+    return _finalize(verdict, backend, tools_used, total_usage)
 
 
 # ---------------------------------------------------------------------------
@@ -353,11 +369,7 @@ def run() -> None:
     load_dotenv()
 
     kafka_broker = os.environ.get("KAFKA_BROKER", "kafka:9092")
-    gemini_key   = os.environ.get("GEMINI_API_KEY")
-    if not gemini_key:
-        raise RuntimeError("GEMINI_API_KEY environment variable is not set")
-
-    client   = genai.Client(api_key=gemini_key)
+    backend  = make_backend()  # LLM_PROVIDER env var selects gemini (default) or deepinfra
     conn     = open_reference_db(REFERENCE_DB_PATH)
     producer = _make_producer(kafka_broker)
 
@@ -372,7 +384,8 @@ def run() -> None:
     print(f"[agent] Kafka broker  : {kafka_broker}", flush=True)
     print(f"[agent] Reference DB  : {REFERENCE_DB_PATH}", flush=True)
     print(f"[agent] Verdict topic : {VERDICT_TOPIC}", flush=True)
-    print(f"[agent] Model         : {MODEL}", flush=True)
+    print(f"[agent] Provider      : {backend.name}", flush=True)
+    print(f"[agent] Model         : {backend.model}", flush=True)
 
     try:
         while True:
@@ -407,12 +420,15 @@ def run() -> None:
             # from this Kafka message alone.
             try:
                 t0 = time.time()
-                verdict = analyze_order(client, conn, order)
+                verdict = analyze_order(backend, conn, order)
                 elapsed = round(time.time() - t0, 2)
 
                 _publish_verdict(producer, verdict)
 
-                flag = "FRAUD" if verdict.get("is_fraudulent") else "OK"
+                if verdict.get("status") == "inconclusive":
+                    flag = "INCONCLUSIVE"
+                else:
+                    flag = "FRAUD" if verdict.get("is_fraudulent") else "OK"
                 print(
                     f"[agent] {flag} | order_id={order.order_id} "
                     f"confidence={verdict.get('confidence')} "

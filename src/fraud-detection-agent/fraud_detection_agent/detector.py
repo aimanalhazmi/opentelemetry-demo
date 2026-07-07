@@ -24,13 +24,11 @@ Two distinct mapping steps happen in score(), not one:
      mapping point inject_capture.py already uses, not reimplemented here.
 """
 
-import os
-
 from fraud_shared.contracts import Decision, Detector
-from google import genai
 
 from fraud_detection_agent.agent import REFERENCE_DB_PATH, analyze_order
 from fraud_detection_agent.inject_capture import json_order_to_proto
+from fraud_detection_agent.llm_backends import make_backend
 from fraud_detection_agent.tools import open_reference_db
 
 # Rename-only fields between fraud-shared's native schema and ours
@@ -58,45 +56,56 @@ class AgentDetector(Detector):
 
     name = "agent"
 
-    def __init__(self, db_path: str | None = None, api_key: str | None = None):
+    def __init__(self, db_path: str | None = None, api_key: str | None = None, provider: str | None = None):
         # No I/O here -- factory() (bare AgentDetector()) must never fail.
-        # client/conn are opened lazily on first score() call, matching
+        # backend/conn are opened lazily on first score() call, matching
         # MLDetector's lazy model load.
         self.db_path = db_path
         self.api_key = api_key
-        self.client = None
+        self.provider = provider
+        self.backend = None
         self.conn = None
 
     def _ensure_ready(self) -> None:
-        """Open the Gemini client and reference.db on first use. Left for
-        score()'s try/except to catch -- a missing GEMINI_API_KEY or an
-        unopenable reference.db becomes a graceful error Decision from
-        score(), not an exception from construction."""
-        if self.client is not None and self.conn is not None:
+        """Open the LLM backend and reference.db on first use. Left for
+        score()'s try/except to catch -- a missing API key or an unopenable
+        reference.db becomes a graceful error Decision from score(), not an
+        exception from construction."""
+        if self.backend is not None and self.conn is not None:
             return
-        api_key = self.api_key or os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "GEMINI_API_KEY is not set -- required to run the LLM agent detector."
-            )
-        self.client = genai.Client(api_key=api_key)
+        self.backend = make_backend(self.provider, self.api_key)
         self.conn = open_reference_db(self.db_path or REFERENCE_DB_PATH)
 
     def score(self, record: dict) -> Decision:
         """Score one fraud-shared test-split record. Never raises -- a single
-        bad or unreachable record (e.g. a Gemini quota error, which agent.py's
-        own retry logic doesn't cover for 429s) must not abort a benchmark run
+        bad or unreachable record (e.g. a quota error, which agent.py's own
+        retry logic doesn't cover for 429s) must not abort a benchmark run
         over the rest of the test set."""
         order_id = record.get("order_id", "")
         try:
             self._ensure_ready()
             proto_order = json_order_to_proto(_to_agent_schema(record))
-            verdict = analyze_order(self.client, self.conn, proto_order)
+            verdict = analyze_order(self.backend, self.conn, proto_order)
+
+            reason = verdict.get("reason", "")
+            if verdict.get("status") == "inconclusive":
+                # The shared Decision contract has no "abstain" state -- isFraud
+                # must be a bool. An inconclusive verdict is NOT a confident
+                # "not fraudulent" (bool(None) would silently say so) -- flag it
+                # for review instead, matching the domain convention that an
+                # uncertain outcome should route to a human, not get waved
+                # through. The reason prefix makes this visible in benchmark
+                # output rather than looking like a real fraud judgment.
+                is_fraud = True
+                reason = f"INCONCLUSIVE (flagged for review, not a fraud determination): {reason}"
+            else:
+                is_fraud = bool(verdict.get("is_fraudulent", False))
+
             return Decision(
                 orderId=verdict.get("order_id", order_id),
-                isFraud=bool(verdict.get("is_fraudulent", False)),
+                isFraud=is_fraud,
                 confidence=_CONFIDENCE_TO_FLOAT.get(verdict.get("confidence"), 0.0),
-                reason=verdict.get("reason", ""),
+                reason=reason,
                 detector=self.name,
             )
         except Exception as e:

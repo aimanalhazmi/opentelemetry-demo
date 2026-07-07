@@ -283,68 +283,72 @@ def dispatch(name: str, args: dict, *, conn: sqlite3.Connection) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Gemini tool declarations
+# Tool schemas — single source of truth, provider-neutral (plain JSON
+# Schema). Gemini's typed TOOL_DECLARATIONS and the OpenAI-compatible
+# OPENAI_TOOL_SCHEMAS (used by the DeepInfra backend) are both derived from
+# this list below, so the two providers can never silently drift apart on
+# what a tool is named, what it does, or what arguments it takes.
 # ---------------------------------------------------------------------------
 
-TOOL_DECLARATIONS = types.Tool(function_declarations=[
-    types.FunctionDeclaration(
-        name="get_amount_risk_profile",
-        description=(
+_TOOL_SCHEMAS = [
+    {
+        "name": "get_amount_risk_profile",
+        "description": (
             "Returns the empirical fraud rate for the transaction amount's historical "
             "band, its percentile in the training distribution, and the baseline fraud "
             "rate for comparison. Ground any claim about amount risk in these fetched "
             "numbers rather than intuition."
         ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "transaction_amount": types.Schema(
-                    type=types.Type.NUMBER,
-                    description="The order's transaction amount in USD.",
-                ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "transaction_amount": {
+                    "type": "number",
+                    "description": "The order's transaction amount in USD.",
+                },
             },
-            required=["transaction_amount"],
-        ),
-    ),
-    types.FunctionDeclaration(
-        name="get_account_tenure_risk",
-        description=(
+            "required": ["transaction_amount"],
+        },
+    },
+    {
+        "name": "get_account_tenure_risk",
+        "description": (
             "Returns the empirical fraud rate for the account's age band, the baseline "
             "fraud rate, and the risk ratio between them. Ground any claim about account "
             "age risk in these fetched numbers rather than intuition."
         ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "account_age_days": types.Schema(
-                    type=types.Type.INTEGER,
-                    description="Age of the account in days at the time of this order.",
-                ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "account_age_days": {
+                    "type": "integer",
+                    "description": "Age of the account in days at the time of this order.",
+                },
             },
-            required=["account_age_days"],
-        ),
-    ),
-    types.FunctionDeclaration(
-        name="get_temporal_risk",
-        description=(
+            "required": ["account_age_days"],
+        },
+    },
+    {
+        "name": "get_temporal_risk",
+        "description": (
             "Returns the empirical fraud rate for the order's time-of-day window "
             "(night 00-05 vs day 06-23) compared to baseline. Ground any claim about "
             "timing risk in these fetched numbers rather than intuition."
         ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "transaction_hour": types.Schema(
-                    type=types.Type.INTEGER,
-                    description="Hour of day (0-23) the transaction occurred.",
-                ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "transaction_hour": {
+                    "type": "integer",
+                    "description": "Hour of day (0-23) the transaction occurred.",
+                },
             },
-            required=["transaction_hour"],
-        ),
-    ),
-    types.FunctionDeclaration(
-        name="find_similar_orders",
-        description=(
+            "required": ["transaction_hour"],
+        },
+    },
+    {
+        "name": "find_similar_orders",
+        "description": (
             "Retrieves historical training orders similar to this one (same amount "
             "band, same account-tenure band, same time-of-day window) and reports how "
             "those precedents were actually labelled. Use this AFTER forming a "
@@ -352,27 +356,74 @@ TOOL_DECLARATIONS = types.Tool(function_declarations=[
             "revise that hypothesis against real precedent. If very few precedents are "
             "found, treat the evidence as weak."
         ),
-        parameters=types.Schema(
-            type=types.Type.OBJECT,
-            properties={
-                "transaction_amount": types.Schema(
-                    type=types.Type.NUMBER,
-                    description="The order's transaction amount in USD.",
-                ),
-                "account_age_days": types.Schema(
-                    type=types.Type.INTEGER,
-                    description="Age of the account in days.",
-                ),
-                "transaction_hour": types.Schema(
-                    type=types.Type.INTEGER,
-                    description="Hour of day (0-23) the transaction occurred.",
-                ),
-                "limit": types.Schema(
-                    type=types.Type.INTEGER,
-                    description="Max number of precedent orders to retrieve (default 10, max 25).",
-                ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "transaction_amount": {
+                    "type": "number",
+                    "description": "The order's transaction amount in USD.",
+                },
+                "account_age_days": {
+                    "type": "integer",
+                    "description": "Age of the account in days.",
+                },
+                "transaction_hour": {
+                    "type": "integer",
+                    "description": "Hour of day (0-23) the transaction occurred.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max number of precedent orders to retrieve (default 10, max 25).",
+                },
             },
-            required=["transaction_amount", "account_age_days", "transaction_hour"],
-        ),
-    ),
+            "required": ["transaction_amount", "account_age_days", "transaction_hour"],
+        },
+    },
+]
+
+_JSON_TO_GEMINI_TYPE = {
+    "object": types.Type.OBJECT,
+    "number": types.Type.NUMBER,
+    "integer": types.Type.INTEGER,
+    "string": types.Type.STRING,
+}
+
+
+def _json_schema_to_gemini_schema(schema: dict) -> types.Schema:
+    kwargs = {"type": _JSON_TO_GEMINI_TYPE[schema["type"]]}
+    if "properties" in schema:
+        kwargs["properties"] = {
+            name: _json_schema_to_gemini_schema(sub) for name, sub in schema["properties"].items()
+        }
+    if "required" in schema:
+        kwargs["required"] = schema["required"]
+    if "description" in schema:
+        kwargs["description"] = schema["description"]
+    return types.Schema(**kwargs)
+
+
+# Gemini tool declarations (typed objects, google-genai SDK).
+TOOL_DECLARATIONS = types.Tool(function_declarations=[
+    types.FunctionDeclaration(
+        name=t["name"],
+        description=t["description"],
+        parameters=_json_schema_to_gemini_schema(t["parameters"]),
+    )
+    for t in _TOOL_SCHEMAS
 ])
+
+# OpenAI-compatible tool declarations (plain dicts, used by the DeepInfra
+# backend) -- OpenAI's function-calling format takes raw JSON Schema
+# directly, so no conversion is needed beyond the {"type": "function", ...}
+# wrapper every OpenAI-compatible endpoint expects.
+OPENAI_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": t["name"],
+            "description": t["description"],
+            "parameters": t["parameters"],
+        },
+    }
+    for t in _TOOL_SCHEMAS
+]
