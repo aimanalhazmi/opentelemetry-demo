@@ -11,30 +11,33 @@ import pandas as pd
 from pydantic import BaseModel
 import time
 import numpy as np
+import json
 from sklearn.metrics import classification_report, confusion_matrix, accuracy_score, precision_score, recall_score, f1_score
 
 # Move the class definition outside the function (Best practice for Pydantic)
 class FraudResult(BaseModel):
-    verdict: bool
-
+    isFraud: bool
+    confidence: float
+    reason: str
+    
 def _run():
     env_path = find_dotenv(filename='.env.LLM_baseline')
     load_dotenv(dotenv_path=env_path, override=True)
 
     # 1. Initialize the client pointing to DeepInfra
     client = OpenAI(
-        api_key=os.getenv("DEEPINFRA_API_KEY"),
+        api_key="3afpagaKpmoHDpaciHBVycTlbddcgyXy",#os.getenv("DEEPINFRA_API_KEY"),
         base_url="https://api.deepinfra.com/v1/openai"
     )
     
     # 2. Define the model
-    MODEL_NAME = "meta-llama/Llama-3.3-70B-Instruct"
+    MODEL_NAME = "meta-llama/Meta-Llama-3.1-70B-Instruct"
 
-    def evaluate_single_trace(row_dict):
+    def evaluate_single_trace(record:dict):
         """Sends an entire row to Llama to check for fraud."""
         try:
             # Convert the dictionary into a formatted string for the LLM
-            row_text = str(row_dict)
+            row_text = str(record)
             
             response = client.beta.chat.completions.parse(
                 model=MODEL_NAME,
@@ -42,23 +45,21 @@ def _run():
                 messages=[
                     {
                         "role": "system", 
-                        "content": """You are a strict, silent automated fraud detection API. 
-                                    Evaluate the provided order data for payment fraud or system abuse.
-                                    You must output your decision as a valid JSON object matching this exact structure:
-                                    {"verdict": true} or {"verdict": false}
+                        "content": """You are an expert cybersecurity and anti-fraud AI analyzer. Your task is to evaluate a single row of user order data for payment fraud or system abuse.
+                            To be noted, the shipping addresses and country have been anonymsed for privacy reason. But you can assume that they are real. 
+                            Pay strict attention to these specific relationships in the provided data:
+                            - Behavioral Anomalies: Compare `m_account_age_days` and `m_customer_age` against the `amount` and `quantity`. Is a brand new account making a massive purchase?
+                            - Timing: Is the `transaction_hour` highly unusual for the user's timezone/country?
+                            - Device/Payment: Are they using high-risk payment methods combined with unusual devices?
 
-                                    DO NOT write any introduction, reasoning, or explanation. Only output the JSON object.
-
-                                    Here are examples of how to evaluate the data:
-
-                                    Example 1 (FRAUD):
-                                    Input: {'country': 'US', 'm_billing_address': 'Russia', 'm_account_age_days': 1, 'amount': 5000}
-                                    Output: {"verdict": true}
-
-                                    Example 2 (SAFE):
-                                    Input: {'country': 'US', 'm_billing_address': 'US', 'm_account_age_days': 450, 'amount': 25}
-                                    Output: {"verdict": false}
-                                    """
+                           Follow the strict Output structure of:
+                           {
+                            "isFraud": boolean, // true if fraudulent, false if legitimate
+                            "confidence": float, // A value between 0.0 and 1.0 indicating your certainty
+                            "reason": string // A 1 sentence explanation that led to your decision.
+                            }
+                            
+                            """
                     },
                     {
                         "role": "user", 
@@ -67,17 +68,27 @@ def _run():
                     }
                 ],
                 temperature=0.0, 
-                max_tokens=20     
+                max_tokens=1000     
             )
-            final_result = response.choices[0].message.parsed
-            return final_result.verdict
-            
+            raw_test = response.choices[0].message.parsed
+            return {
+                "is_fraud": raw_test.isFraud,
+                "confidence": raw_test.confidence,
+                "reason": raw_test.reason
+            }
+                    
         except Exception as e:
             return f"ERROR: {str(e)}"
         
     test_with_groundtruth_df = pd.read_json('../fraud-shared/dataset/splits/test.jsonl', lines=True)
     test_with_groundtruth_df = test_with_groundtruth_df.sample(frac=1, random_state=42).head(1000)
     test_df = test_with_groundtruth_df.drop(columns=["label","order_id"])
+    sample = test_df.head(1).to_dict()
+    result = evaluate_single_trace(sample)
+    print(result)
+    
+    
+    return
     
     print(f"Starting evaluation of {len(test_df)} traces...")
     results = []
