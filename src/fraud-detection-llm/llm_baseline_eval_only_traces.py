@@ -39,7 +39,13 @@ def _run():
                             - Timing: Is the `transaction_hour` highly unusual for the user's timezone/country?
                             - Device/Payment: Are they using high-risk payment methods combined with unusual devices?
 
-                            Analyze the signals step-by-step in your reasoning, then output your final boolean verdict.
+                           Follow the strict Output structure of:
+                           {
+                            "isFraud": boolean, // true if fraudulent, false if legitimate
+                            "confidence": float, // A value between 0.0 and 1.0 indicating your certainty
+                            "reason": string // A concise, 2-to-3 sentence explanation of the specific behavioral anomalies (or lack thereof) that led to your decision.
+                            }
+                            
                             """
                     },
                     {
