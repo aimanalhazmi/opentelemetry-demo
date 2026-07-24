@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from main import OrderContext, backend_url, header, money, to_record, trace_id_from
+from main import OrderContext, backend_url, enrich, header, money, profile, to_record, trace_id_from
 
 
 def test_header_and_trace():
@@ -34,3 +34,16 @@ def test_to_record():
 
 def test_backend_url():
     assert backend_url("rule") == "http://fraud-rule:8000/score"
+
+
+def test_profile_is_deterministic():
+    assert profile("u1") == profile("u1")
+    assert 0 <= profile("u1")["account_age_days"] < 1000
+    assert 18 <= profile("u1")["customer_age"] < 80
+
+
+def test_enrich_adds_missing_fields():
+    record = enrich({"shipping_address": "1 A St"}, "u1")
+    assert record["m_account_age_days"] == profile("u1")["account_age_days"]
+    assert record["m_payment_method"] == "credit_card"
+    assert record["m_billing_address"] == "1 A St"

@@ -1,6 +1,7 @@
 import json
 import os
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -79,6 +80,24 @@ def to_record(ctx):
     }
 
 
+def profile(user_id):
+    # Stand-in for a real account service; swap this body for a lookup in production.
+    seed = zlib.crc32((user_id or "").encode())
+    return {"account_age_days": seed % 1000, "customer_age": 18 + seed % 62}
+
+
+def enrich(record, user_id):
+    account = profile(user_id)
+    record["m_account_age_days"] = account["account_age_days"]
+    record["m_customer_age"] = account["customer_age"]
+    record["m_payment_method"] = "credit_card"
+    record["m_billing_address"] = record["shipping_address"]
+    record["m_device_used"] = "NA"
+    record["m_ip_address"] = ""
+    record["m_product_category"] = "NA"
+    return record
+
+
 def score(detector, record):
     data = json.dumps(record).encode()
     request = urllib.request.Request(
@@ -114,7 +133,7 @@ def main():
 
             detector = active_detector()
             try:
-                decision = score(detector, to_record(ctx))
+                decision = score(detector, enrich(to_record(ctx), ctx.user_id))
                 print(f"router: order={ctx.order_id} detector={detector} verdict={decision}", flush=True)
             except Exception as e:
                 print(f"router: scoring failed order={ctx.order_id} detector={detector}: {e}", flush=True)
