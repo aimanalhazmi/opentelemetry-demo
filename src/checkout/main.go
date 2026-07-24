@@ -389,7 +389,7 @@ func (cs *checkout) PlaceOrder(ctx context.Context, req *pb.PlaceOrderRequest) (
 	// send to kafka only if kafka broker address is set
 	if cs.kafkaBrokerSvcAddr != "" {
 		logger.Info("sending to postProcessor")
-		cs.sendToPostProcessor(ctx, orderResult)
+		cs.sendToPostProcessor(ctx, orderResult, req.UserId)
 	}
 
 	resp := &pb.PlaceOrderResponse{Order: orderResult}
@@ -627,16 +627,19 @@ func (cs *checkout) shipOrder(ctx context.Context, address *pb.Address, items []
 	return shipResp.TrackingID, nil
 }
 
-func (cs *checkout) sendToPostProcessor(ctx context.Context, result *pb.OrderResult) {
+func (cs *checkout) sendToPostProcessor(ctx context.Context, result *pb.OrderResult, userID string) {
 	message, err := proto.Marshal(result)
 	if err != nil {
 		logger.Error(fmt.Sprintf("Failed to marshal message to protobuf: %+v", err))
 		return
 	}
 
+	// user_id rides in a header (not on OrderResult) so the fraud consumer can key
+	// profile lookups on the user without a proto change.
 	msg := sarama.ProducerMessage{
-		Topic: kafka.Topic,
-		Value: sarama.ByteEncoder(message),
+		Topic:   kafka.Topic,
+		Value:   sarama.ByteEncoder(message),
+		Headers: []sarama.RecordHeader{{Key: []byte("user_id"), Value: []byte(userID)}},
 	}
 
 	// Inject tracing info into message
