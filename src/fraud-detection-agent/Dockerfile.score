@@ -1,0 +1,9 @@
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install --no-cache-dir google-genai openai protobuf python-dotenv fastapi uvicorn
+# Build context is ./src so fraud_shared is reachable.
+COPY fraud-shared/fraud_shared ./fraud_shared
+COPY fraud-detection-agent/fraud_detection_agent ./fraud_detection_agent
+COPY fraud-detection-agent/score_server.py ./
+ENV REFERENCE_DB_PATH=/app/data/reference.db
+CMD ["python", "-u", "score_server.py"]

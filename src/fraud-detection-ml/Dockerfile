@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir grpcio-tools \
         --python_out=fraud_detection/proto fraud_detection/proto/demo.proto
 
 # Install the package with serving extras (confluent-kafka, protobuf).
-RUN pip install --no-cache-dir ".[serve]"
+RUN pip install --no-cache-dir ".[serve,api]"
 
 # Model path / feature mode / broker are supplied via env (see docker-compose).
 CMD ["python", "-m", "fraud_detection.serve.app"]

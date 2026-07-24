@@ -213,6 +213,64 @@ services:
         condition: service_started
     logging: *logging
 
+  # ML detector: FastAPI /score backed by the trained champion model.
+  fraud-ml:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-ml
+    container_name: fraud-ml
+    build:
+      context: ./src/fraud-detection-ml
+      dockerfile: Dockerfile
+    command: ["uvicorn", "fraud_detection.serve.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    deploy:
+      resources:
+        limits:
+          memory: 800M
+    restart: unless-stopped
+    environment:
+      - FEATURE_MODE=extended
+      - OTEL_SERVICE_NAME=fraud-ml
+    logging: *logging
+
+  # LLM detector: /score backend. Needs DEEPINFRA_API_KEY (set in .env.override).
+  fraud-llm:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-llm
+    container_name: fraud-llm
+    build:
+      context: ./src
+      dockerfile: fraud-detection-llm/Dockerfile.score
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - DEEPINFRA_API_KEY=${DEEPINFRA_API_KEY}
+      - OTEL_SERVICE_NAME=fraud-llm
+    logging: *logging
+
+  # Agent detector: /score backend. Needs GEMINI_API_KEY and a prebuilt
+  # reference.db mounted at /app/data (build it from the training split).
+  fraud-agent:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-agent
+    container_name: fraud-agent
+    build:
+      context: ./src
+      dockerfile: fraud-detection-agent/Dockerfile.score
+    deploy:
+      resources:
+        limits:
+          memory: 400M
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - REFERENCE_DB_PATH=/app/data/reference.db
+      - OTEL_SERVICE_NAME=fraud-agent
+    volumes:
+      - ./src/fraud-detection-agent/data:/app/data
+    logging: *logging
+
   # Currency service
   currency:
     image: ${IMAGE_NAME}:${DEMO_VERSION}-currency

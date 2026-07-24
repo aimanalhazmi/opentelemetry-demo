@@ -1,0 +1,8 @@
+FROM python:3.11-slim
+WORKDIR /app
+# Build context is ./src so fraud_shared is reachable.
+COPY fraud-detection-llm/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt fastapi uvicorn
+COPY fraud-shared/fraud_shared ./fraud_shared
+COPY fraud-detection-llm/llm_detector.py fraud-detection-llm/score_server.py ./
+CMD ["python", "-u", "score_server.py"]
