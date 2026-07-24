@@ -19,6 +19,7 @@ members = [
     "cnae-sose26",
     "fraud-detection-agent",
     "fraud-detection-ml",
+    "fraud-detection-router",
     "fraud-detection-rule-based",
     "fraud-shared",
 ]
@@ -1115,6 +1116,21 @@ requires-dist = [
     { name = "xgboost", specifier = ">=2.0" },
 ]
 provides-extras = ["nn", "serve", "api"]
+
+[[package]]
+name = "fraud-detection-router"
+version = "0.1.0"
+source = { virtual = "src/fraud-detection-router" }
+dependencies = [
+    { name = "confluent-kafka" },
+    { name = "protobuf" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "confluent-kafka", specifier = ">=2.14" },
+    { name = "protobuf", specifier = ">=6.33" },
+]
 
 [[package]]
 name = "fraud-detection-rule-based"

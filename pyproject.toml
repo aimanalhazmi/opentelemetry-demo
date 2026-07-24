@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [tool.uv.workspace]
-members = ["src/fraud-shared", "src/fraud-detection-ml", "src/fraud-detection-agent", "src/fraud-detection-rule-based"]
+members = ["src/fraud-shared", "src/fraud-detection-ml", "src/fraud-detection-agent", "src/fraud-detection-rule-based", "src/fraud-detection-router"]
 
 [tool.uv.sources]
 fraud-detection-ml = { workspace = true }
