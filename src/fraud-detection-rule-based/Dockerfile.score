@@ -1,0 +1,7 @@
+FROM python:3.11-slim
+WORKDIR /app
+# Build context is ./src so both workspace packages are reachable.
+COPY fraud-shared/fraud_shared ./fraud_shared
+COPY fraud-detection-rule-based/fraud_detection_rule_based ./fraud_detection_rule_based
+COPY fraud-detection-rule-based/score_server.py ./
+CMD ["python", "-u", "score_server.py"]
