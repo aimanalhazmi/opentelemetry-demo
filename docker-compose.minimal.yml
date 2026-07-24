@@ -109,6 +109,7 @@ services:
       - PAYMENT_ADDR
       - PRODUCT_CATALOG_ADDR
       - SHIPPING_ADDR
+      - KAFKA_ADDR
       - GOMEMLIMIT=16MiB
       - OTEL_EXPORTER_OTLP_ENDPOINT
       - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
@@ -127,7 +128,88 @@ services:
         condition: service_started
       shipping:
         condition: service_started
+      kafka:
+        condition: service_healthy
       otel-collector:
+        condition: service_started
+    logging: *logging
+
+  # Kafka used by Checkout and the fraud router.
+  kafka:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-kafka
+    container_name: kafka
+    build:
+      context: ./
+      dockerfile: ${KAFKA_DOCKERFILE}
+      cache_from:
+        - ${IMAGE_NAME}:${IMAGE_VERSION}-kafka
+      args:
+        OTEL_JAVA_AGENT_VERSION: ${OTEL_JAVA_AGENT_VERSION}
+    deploy:
+      resources:
+        limits:
+          memory: 620M
+    restart: unless-stopped
+    environment:
+      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://${KAFKA_HOST}:9092
+      - KAFKA_LISTENERS=PLAINTEXT://${KAFKA_HOST}:9092,CONTROLLER://${KAFKA_HOST}:9093
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@${KAFKA_HOST}:9093
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_HTTP}
+      - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+      - OTEL_RESOURCE_ATTRIBUTES=${OTEL_RESOURCE_ATTRIBUTES},service.criticality=low
+      - OTEL_SERVICE_NAME=kafka
+      - KAFKA_HEAP_OPTS=-Xmx400m -Xms400m
+    healthcheck:
+      test: nc -z kafka 9092
+      start_period: 10s
+      interval: 5s
+      timeout: 10s
+      retries: 10
+    logging: *logging
+
+  # Rule-based detector: HTTP /score backend for the router.
+  fraud-rule:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-rule
+    container_name: fraud-rule
+    build:
+      context: ./src
+      dockerfile: fraud-detection-rule-based/Dockerfile.score
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - OTEL_SERVICE_NAME=fraud-rule
+    logging: *logging
+
+  # Router: consumes orders, enriches, routes to the flagd-selected detector.
+  fraud-router:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-router
+    container_name: fraud-router
+    build:
+      context: ./src/fraud-detection-router
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    restart: unless-stopped
+    environment:
+      - KAFKA_BROKER=${KAFKA_ADDR}
+      - ORDERS_TOPIC=orders
+      - FLAGD_OFREP_URL=http://${FLAGD_HOST}:${FLAGD_OFREP_PORT}
+      - RULE_SCORE_URL=http://fraud-rule:8000/score
+      - ML_SCORE_URL=http://fraud-ml:8080/score
+      - LLM_SCORE_URL=http://fraud-llm:8000/score
+      - AGENT_SCORE_URL=http://fraud-agent:8000/score
+      - OTEL_SERVICE_NAME=fraud-router
+    depends_on:
+      kafka:
+        condition: service_healthy
+      fraud-rule:
+        condition: service_started
+      flagd:
         condition: service_started
     logging: *logging
 

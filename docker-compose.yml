@@ -262,34 +262,52 @@ services:
         condition: service_healthy
     logging: *logging
 
-  # ML Fraud Detection (consumes the orders topic from Kafka)
-  # fraud-detection-ml:
-  #   image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-detection-ml
-  #   container_name: fraud-detection-ml
-  #   build:
-  #     context: ./src/fraud-detection-ml
-  #     dockerfile: Dockerfile
-  #   deploy:
-  #     resources:
-  #       limits:
-  #         memory: 500M
-  #   restart: unless-stopped
-  #   environment:
-  #     - KAFKA_ADDR
-  #     - ORDERS_TOPIC=orders
-  #     - MODEL_PATH=model_extended.joblib
-  #     - FEATURE_MODE=extended
-  #     - THRESHOLD=0.5
-  #     - OTEL_EXPORTER_OTLP_ENDPOINT=http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_HTTP}
-  #     - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
-  #     - OTEL_RESOURCE_ATTRIBUTES=${OTEL_RESOURCE_ATTRIBUTES},service.criticality=low
-  #     - OTEL_SERVICE_NAME=fraud-detection-ml
-  #   depends_on:
-  #     otel-collector:
-  #       condition: service_started
-  #     kafka:
-  #       condition: service_healthy
-  #   logging: *logging
+  # Rule-based detector: HTTP /score backend for the router.
+  fraud-rule:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-rule
+    container_name: fraud-rule
+    build:
+      context: ./src
+      dockerfile: fraud-detection-rule-based/Dockerfile.score
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - OTEL_SERVICE_NAME=fraud-rule
+    logging: *logging
+
+  # Router: consumes orders, enriches, routes to the flagd-selected detector.
+  fraud-router:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-router
+    container_name: fraud-router
+    build:
+      context: ./src/fraud-detection-router
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    restart: unless-stopped
+    environment:
+      - KAFKA_BROKER=${KAFKA_ADDR}
+      - ORDERS_TOPIC=orders
+      - FLAGD_OFREP_URL=http://${FLAGD_HOST}:${FLAGD_OFREP_PORT}
+      - RULE_SCORE_URL=http://fraud-rule:8000/score
+      - ML_SCORE_URL=http://fraud-ml:8080/score
+      - LLM_SCORE_URL=http://fraud-llm:8000/score
+      - AGENT_SCORE_URL=http://fraud-agent:8000/score
+      - OTEL_SERVICE_NAME=fraud-router
+    depends_on:
+      kafka:
+        condition: service_healthy
+      fraud-rule:
+        condition: service_started
+      flagd:
+        condition: service_started
+    logging: *logging
+
 
   # Frontend
   frontend:
