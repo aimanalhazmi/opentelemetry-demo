@@ -1,0 +1,15 @@
+[project]
+name = "fraud-detection-router"
+version = "0.1.0"
+description = "Kafka consumer that routes live orders to the selected fraud detector."
+requires-python = ">=3.10"
+dependencies = [
+    "confluent-kafka>=2.14",
+    "protobuf>=6.33",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
