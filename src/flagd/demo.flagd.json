@@ -1,6 +1,17 @@
 {
   "$schema": "https://flagd.dev/schema/v0/flags.json",
   "flags": {
+    "fraudDetector": {
+      "description": "Which fraud detection mechanism the router scores live orders with",
+      "state": "ENABLED",
+      "defaultVariant": "rule",
+      "variants": {
+        "rule": "rule",
+        "ml": "ml",
+        "llm": "llm",
+        "agent": "agent"
+      }
+    },
     "llmInaccurateResponse": {
       "defaultVariant": "off",
       "description": "LLM returns an inaccurate product summary for product ID L9ECAV7KIM",

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from main import OrderContext, backend_url, enrich, header, money, profile, to_record, trace_id_from
+from main import OrderContext, active_detector, backend_url, enrich, header, money, profile, to_record, trace_id_from
 
 
 def test_header_and_trace():
@@ -47,3 +47,9 @@ def test_enrich_adds_missing_fields():
     assert record["m_account_age_days"] == profile("u1")["account_age_days"]
     assert record["m_payment_method"] == "credit_card"
     assert record["m_billing_address"] == "1 A St"
+
+
+def test_active_detector_falls_back_when_flagd_down(monkeypatch):
+    monkeypatch.setenv("FLAGD_OFREP_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("FRAUD_DETECTOR", "ml")
+    assert active_detector() == "ml"

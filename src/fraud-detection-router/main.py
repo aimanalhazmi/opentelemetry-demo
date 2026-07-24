@@ -51,7 +51,17 @@ def build_context(msg):
 
 
 def active_detector():
-    return os.environ.get("FRAUD_DETECTOR", "rule")
+    # Runtime switch via flagd (OFREP); falls back to env when flagd is absent.
+    ofrep = os.environ.get("FLAGD_OFREP_URL", "http://flagd:8016")
+    try:
+        request = urllib.request.Request(
+            f"{ofrep}/ofrep/v1/evaluate/flags/fraudDetector",
+            data=b"{}", headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return json.loads(response.read())["value"]
+    except Exception:
+        return os.environ.get("FRAUD_DETECTOR", "rule")
 
 
 def backend_url(detector):
