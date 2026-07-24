@@ -39,3 +39,8 @@ def health() -> dict:
 @app.post("/predict")
 def predict(record: dict) -> dict:
     return getDetector().score(record).toDict()
+
+
+@app.post("/score")
+def score(record: dict) -> dict:
+    return getDetector().score(record).toDict()
