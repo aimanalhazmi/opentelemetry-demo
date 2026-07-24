@@ -1,0 +1,86 @@
+# Fraud detection on Kubernetes: rule detector (/score) + router (Kafka consumer).
+# Assumes the demo's `kafka` and `flagd` Services already run in this namespace.
+# Replace the image: values with the images you build and push.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-rule
+  labels: { app: fraud-rule }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: fraud-rule }
+  template:
+    metadata:
+      labels: { app: fraud-rule }
+    spec:
+      containers:
+        - name: fraud-rule
+          image: fraud-rule:latest
+          env:
+            - { name: PORT, value: "8000" }
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 5
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-rule
+spec:
+  selector: { app: fraud-rule }
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-router
+  labels: { app: fraud-router }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: fraud-router }
+  template:
+    metadata:
+      labels: { app: fraud-router }
+    spec:
+      containers:
+        - name: fraud-router
+          image: fraud-router:latest
+          env:
+            - { name: KAFKA_BROKER, value: "kafka:9092" }
+            - { name: ORDERS_TOPIC, value: "orders" }
+            - { name: FLAGD_OFREP_URL, value: "http://flagd:8016" }
+            - { name: RULE_SCORE_URL, value: "http://fraud-rule:8000/score" }
+            - { name: ML_SCORE_URL, value: "http://fraud-ml:8080/score" }
+            - { name: LLM_SCORE_URL, value: "http://fraud-llm:8000/score" }
+            - { name: AGENT_SCORE_URL, value: "http://fraud-agent:8000/score" }
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: fraud-rule
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: fraud-rule
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
