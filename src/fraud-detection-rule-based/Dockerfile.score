@@ -1,5 +1,6 @@
 FROM python:3.11-slim
 WORKDIR /app
+RUN pip install --no-cache-dir fastapi uvicorn
 # Build context is ./src so both workspace packages are reachable.
 COPY fraud-shared/fraud_shared ./fraud_shared
 COPY fraud-detection-rule-based/fraud_detection_rule_based ./fraud_detection_rule_based

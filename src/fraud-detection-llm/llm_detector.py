@@ -26,7 +26,7 @@ class LLMDetector(Detector):
         
         # 2. Define the model
         MODEL_NAME = "meta-llama/Llama-3.3-70B-Instruct"
-        del record['label']
+        record.pop('label', None)
         try:
             # Convert the dictionary into a formatted string for the LLM
             row_text = str(record)
