@@ -60,14 +60,14 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# AgentDetector defaults to deepinfra (not gemini) when LLM_PROVIDER is unset
+# AgentDetector defaults to deepinfra (not gemini) when FRAUD_LLM_PROVIDER is unset
 # -- see detector.py -- so the upfront key check below mirrors that default
 # rather than assuming gemini, matching what will actually be used.
-_PROVIDER = os.environ.get("LLM_PROVIDER", "deepinfra").strip().lower()
+_PROVIDER = os.environ.get("FRAUD_LLM_PROVIDER", "deepinfra").strip().lower()
 _REQUIRED_KEY = {"gemini": "GEMINI_API_KEY", "deepinfra": "DEEPINFRA_API_KEY"}.get(_PROVIDER)
 if _REQUIRED_KEY and not os.environ.get(_REQUIRED_KEY):
     sys.exit(
-        f"Error: {_REQUIRED_KEY} is not set (LLM_PROVIDER={_PROVIDER}).\n"
+        f"Error: {_REQUIRED_KEY} is not set (FRAUD_LLM_PROVIDER={_PROVIDER}).\n"
         "Add it to a .env file or export it before running."
     )
 
@@ -204,7 +204,7 @@ def run_evaluation(test_path: str, concurrency: int, limit: int | None, seed: in
 
     print(f"[run_evaluation] Concurrency: {concurrency}", flush=True)
 
-    detector = AgentDetector()  # defaults to DeepInfra/gpt-oss-120b unless LLM_PROVIDER overrides it
+    detector = AgentDetector()  # defaults to DeepInfra/gpt-oss-120b unless FRAUD_LLM_PROVIDER overrides it
     kill_switch = KillSwitch(ROLLING_WINDOW, KILL_SWITCH_RATE_LIMIT_RATE, KILL_SWITCH_SQLITE_ERRORS)
 
     predictions: dict = {}

@@ -36,9 +36,9 @@ Create `src/fraud-detection-agent/.env` with at least:
 DEEPINFRA_API_KEY=...
 ```
 `AgentDetector` defaults to DeepInfra (model `openai/gpt-oss-120b`) when
-`LLM_PROVIDER` is unset -- Gemini's free-tier daily quota (20 requests/day) makes
+`FRAUD_LLM_PROVIDER` is unset -- Gemini's free-tier daily quota (20 requests/day) makes
 it unusable for any real batch evaluation, so it is not the default here. Gemini
-is still fully available: set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY=...` to
+is still fully available: set `FRAUD_LLM_PROVIDER=gemini` and `GEMINI_API_KEY=...` to
 use it instead (e.g. for local one-off testing). `DEEPINFRA_MODEL` overrides the
 model if you want a different one than the validated default.
 

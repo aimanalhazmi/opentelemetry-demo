@@ -28,7 +28,7 @@ COPY fraud_detection_agent/agent.py fraud_detection_agent/
 
 # The agent consumes the Kafka orders topic, evaluates each order's
 # fraud-signal fields against reference.db via its four tools, and calls
-# the configured LLM provider for each order (LLM_PROVIDER=gemini, default,
+# the configured LLM provider for each order (FRAUD_LLM_PROVIDER=gemini, default,
 # or deepinfra -- see llm_backends.py). No SQLite writes happen at runtime.
 # Run as a module (not a bare script path) so fraud_detection_agent's
 # absolute imports resolve with /app on sys.path.

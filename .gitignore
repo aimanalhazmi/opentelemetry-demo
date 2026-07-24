@@ -66,3 +66,4 @@ notes.txt
 .env
 src/fraud-detection-agent/venvAgent
 .env.LLM_baseline
+fraud-llm.env

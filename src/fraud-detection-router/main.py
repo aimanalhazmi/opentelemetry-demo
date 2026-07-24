@@ -51,7 +51,7 @@ def build_context(msg):
 
 
 def active_detector():
-    # Runtime switch via flagd (OFREP); falls back to env when flagd is absent.
+    # Runtime switch via flagd; falls back to env when flagd is absent.
     ofrep = os.environ.get("FLAGD_OFREP_URL", "http://flagd:8016")
     try:
         request = urllib.request.Request(
@@ -114,7 +114,9 @@ def score(detector, record):
         backend_url(detector), data=data,
         headers={"Content-Type": "application/json"}, method="POST",
     )
-    with urllib.request.urlopen(request, timeout=10) as response:
+    #the LLM/agent detectors make real API calls (~7s single-round,
+    # more with tool rounds) and their own HTTP client already bounds hangs at 60s.
+    with urllib.request.urlopen(request, timeout=60) as response:
         return json.loads(response.read())
 
 

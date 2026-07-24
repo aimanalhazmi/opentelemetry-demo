@@ -369,7 +369,7 @@ def run() -> None:
     load_dotenv()
 
     kafka_broker = os.environ.get("KAFKA_BROKER", "kafka:9092")
-    backend  = make_backend()  # LLM_PROVIDER env var selects gemini (default) or deepinfra
+    backend  = make_backend()  # FRAUD_LLM_PROVIDER env var selects gemini (default) or deepinfra
     conn     = open_reference_db(REFERENCE_DB_PATH)
     producer = _make_producer(kafka_broker)
 

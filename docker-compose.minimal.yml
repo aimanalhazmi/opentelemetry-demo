@@ -218,8 +218,8 @@ services:
     image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-ml
     container_name: fraud-ml
     build:
-      context: ./src/fraud-detection-ml
-      dockerfile: Dockerfile
+      context: ./src
+      dockerfile: fraud-detection-ml/Dockerfile
     command: ["uvicorn", "fraud_detection.serve.api:app", "--host", "0.0.0.0", "--port", "8080"]
     deploy:
       resources:
@@ -228,10 +228,12 @@ services:
     restart: unless-stopped
     environment:
       - FEATURE_MODE=extended
+      - MODEL_PATH=serving_model.joblib
       - OTEL_SERVICE_NAME=fraud-ml
     logging: *logging
 
-  # LLM detector: /score backend. Needs DEEPINFRA_API_KEY (set in .env.override).
+  # LLM + agent detectors share one provider config (FRAUD_LLM_PROVIDER /
+  # FRAUD_LLM_MODEL / FRAUD_LLM_BASE_URL / keys), set in fraud-llm.env.
   fraud-llm:
     image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-llm
     container_name: fraud-llm
@@ -245,12 +247,17 @@ services:
     restart: unless-stopped
     environment:
       - PORT=8000
+      - FRAUD_LLM_PROVIDER=${FRAUD_LLM_PROVIDER}
+      - FRAUD_LLM_MODEL=${FRAUD_LLM_MODEL}
+      - FRAUD_LLM_BASE_URL=${FRAUD_LLM_BASE_URL}
+      - FRAUD_LLM_TEMPERATURE=${FRAUD_LLM_TEMPERATURE}
+      - FRAUD_LLM_API_KEY=${FRAUD_LLM_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
       - DEEPINFRA_API_KEY=${DEEPINFRA_API_KEY}
       - OTEL_SERVICE_NAME=fraud-llm
     logging: *logging
 
-  # Agent detector: /score backend. Needs GEMINI_API_KEY and a prebuilt
-  # reference.db mounted at /app/data (build it from the training split).
   fraud-agent:
     image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-agent
     container_name: fraud-agent
@@ -264,7 +271,14 @@ services:
     restart: unless-stopped
     environment:
       - PORT=8000
+      - FRAUD_LLM_PROVIDER=${FRAUD_LLM_PROVIDER}
+      - FRAUD_LLM_MODEL=${FRAUD_LLM_MODEL}
+      - FRAUD_LLM_BASE_URL=${FRAUD_LLM_BASE_URL}
+      - FRAUD_LLM_TEMPERATURE=${FRAUD_LLM_TEMPERATURE}
+      - FRAUD_LLM_API_KEY=${FRAUD_LLM_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - DEEPINFRA_API_KEY=${DEEPINFRA_API_KEY}
       - REFERENCE_DB_PATH=/app/data/reference.db
       - OTEL_SERVICE_NAME=fraud-agent
     volumes:

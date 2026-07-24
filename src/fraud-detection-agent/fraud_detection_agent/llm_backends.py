@@ -6,28 +6,23 @@ its round-by-round loop, tool dispatch, and verdict parsing stay
 provider-agnostic. Provider-specific wire formats (Gemini's Content/Part
 objects vs. plain OpenAI-style dict messages) never leak past this module.
 
-Select via LLM_PROVIDER=gemini (default) or LLM_PROVIDER=deepinfra.
-DeepInfra exposes an OpenAI-compatible endpoint
-(https://api.deepinfra.com/v1/openai), so its backend uses the `openai`
-SDK pointed at that base_url rather than a bespoke HTTP client -- this is
-DeepInfra's own documented integration path. DEEPINFRA_MODEL selects which
-model to use against that endpoint (default: openai/gpt-oss-120b).
+Provider, model, endpoint, and key selection is delegated to
+fraud_shared.llm.llmConfig. Every OpenAI-compatible provider (openai,
+deepinfra, academiccloud, custom) runs through the single OpenAIBackend below;
+gemini keeps its native SDK here because the ReAct loop's function-calling wire
+format differs.
 """
 
 import json
-import os
 import time
 
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
-import openai
+
+from fraud_shared.llm import llmConfig
 
 from fraud_detection_agent.tools import OPENAI_TOOL_SCHEMAS, TOOL_DECLARATIONS
-
-GEMINI_MODEL = "gemini-2.5-flash"
-DEEPINFRA_BASE_URL = "https://api.deepinfra.com/v1/openai"
-DEFAULT_DEEPINFRA_MODEL = "openai/gpt-oss-120b"
 
 
 class Turn:
@@ -46,20 +41,18 @@ class Turn:
 
 class GeminiBackend:
     name = "gemini"
-    model = GEMINI_MODEL
 
-    def __init__(self, api_key: str | None = None):
-        api_key = api_key or os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            raise RuntimeError("GEMINI_API_KEY environment variable is not set")
-        self._client = genai.Client(api_key=api_key)
+    def __init__(self, cfg):
+        self.model = cfg.model
+        self.temperature = cfg.temperature
+        self._client = genai.Client(api_key=cfg.apiKey)
         self._config = None  # built once build_messages() knows the system prompt
 
     def build_messages(self, system_prompt: str, order_dict: dict) -> list:
         self._config = genai_types.GenerateContentConfig(
             system_instruction=system_prompt,
             tools=[TOOL_DECLARATIONS],
-            temperature=0.0,
+            temperature=self.temperature,
         )
         return [
             genai_types.Content(
@@ -126,22 +119,20 @@ class GeminiBackend:
         messages.append(genai_types.Content(role="user", parts=parts))
 
 
-class DeepInfraBackend:
-    """OpenAI-compatible chat completions against DeepInfra."""
+class OpenAIBackend:
+    """Chat completions against any OpenAI-compatible provider (openai /
+    deepinfra / academiccloud / custom), configured by fraud_shared.llm."""
 
-    name = "deepinfra"
-
-    def __init__(self, api_key: str | None = None, model: str | None = None):
-        api_key = api_key or os.environ.get("DEEPINFRA_API_KEY")
-        if not api_key:
-            raise RuntimeError("DEEPINFRA_API_KEY environment variable is not set")
-        self.model = model or os.environ.get("DEEPINFRA_MODEL", DEFAULT_DEEPINFRA_MODEL)
+    def __init__(self, cfg):
+        self.name = cfg.provider
+        self.model = cfg.model
+        self.temperature = cfg.temperature
         # Explicit timeout, not the SDK default (600s) -- at 5,000+ order scale
         # a single hung request stalling a worker thread for up to 10 minutes
         # is a real tail-latency risk. 60s is well above the ~15-35s per-round
         # latencies observed in testing (including under concurrency), so this
         # only bounds genuine hangs, it doesn't touch normal request timing.
-        self._client = openai.OpenAI(api_key=api_key, base_url=DEEPINFRA_BASE_URL, timeout=60.0)
+        self._client = cfg.client(timeout=60.0)
 
     def build_messages(self, system_prompt: str, order_dict: dict) -> list:
         return [
@@ -155,14 +146,14 @@ class DeepInfraBackend:
             messages=messages,
             tools=OPENAI_TOOL_SCHEMAS,
             tool_choice="auto",
-            temperature=0.0,
+            temperature=self.temperature,
         )
         if not response.choices:
-            print("[deepinfra] WARNING: no usable content (no choices in response)", flush=True)
+            print(f"[{self.name}] WARNING: no usable content (no choices in response)", flush=True)
             return None
         choice = response.choices[0]
         if choice.message is None:
-            print(f"[deepinfra] WARNING: no usable content (finish_reason={choice.finish_reason})", flush=True)
+            print(f"[{self.name}] WARNING: no usable content (finish_reason={choice.finish_reason})", flush=True)
             return None
         message = choice.message
 
@@ -177,7 +168,7 @@ class DeepInfraBackend:
                 args = json.loads(tc.function.arguments) if tc.function.arguments else {}
             except json.JSONDecodeError as e:
                 print(
-                    f"[deepinfra] MALFORMED tool call args: tool={tc.function.name} "
+                    f"[{self.name}] MALFORMED tool call args: tool={tc.function.name} "
                     f"raw_args={tc.function.arguments!r} error={e}",
                     flush=True,
                 )
@@ -207,17 +198,10 @@ class DeepInfraBackend:
 
 
 def make_backend(provider: str | None = None, api_key: str | None = None, default: str = "gemini"):
-    """Build the configured LLM backend. LLM_PROVIDER env var selects it
-    ("gemini" or "deepinfra"); pass provider= to override explicitly (e.g.
-    for a side-by-side comparison script). `default` is what's used when
-    neither provider= nor LLM_PROVIDER is set -- callers for whom Gemini's
-    daily quota makes it unusable (e.g. batch evaluation) should pass
-    default="deepinfra" rather than relying on this function's own
-    fallback, so a missing LLM_PROVIDER doesn't silently pick a provider
-    that can't sustain the actual workload."""
-    provider = (provider or os.environ.get("LLM_PROVIDER", default)).strip().lower()
-    if provider == "gemini":
-        return GeminiBackend(api_key=api_key)
-    if provider == "deepinfra":
-        return DeepInfraBackend(api_key=api_key)
-    raise ValueError(f"Unknown LLM_PROVIDER: {provider!r} (expected 'gemini' or 'deepinfra')")
+    """Build the configured LLM backend. `provider`/`api_key` override the
+    environment when a caller selects a backend explicitly (e.g. a side-by-side
+    comparison). `default` is the provider used when nothing is set -- batch
+    evaluation passes default="deepinfra" because Gemini's daily quota can't
+    sustain that workload."""
+    cfg = llmConfig(provider=provider, apiKey=api_key, defaultProvider=default)
+    return GeminiBackend(cfg) if cfg.provider == "gemini" else OpenAIBackend(cfg)

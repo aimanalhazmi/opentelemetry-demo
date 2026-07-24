@@ -1,38 +1,27 @@
 from fraud_shared.contracts import Decision, Detector
-from dotenv import load_dotenv, find_dotenv
-from openai import OpenAI
+from fraud_shared.llm import llmConfig
 from pydantic import BaseModel
-import json
-import os
 
 class FraudResult(BaseModel):
     isFraud: bool
     confidence: float
     reason: str
-    
+
 class LLMDetector(Detector):
     name = "llm-based"
 
-    
     def score(self, record: dict) -> Decision:
-        env_path = find_dotenv(filename='.env.LLM_baseline')
-        load_dotenv(dotenv_path=env_path, override=True)
+        cfg = llmConfig()
+        client = cfg.client()
+        print(f"llm detector: provider={cfg.provider} model={cfg.model} order={record.get('order_id', '')}", flush=True)
 
-        # 1. Initialize the client pointing to DeepInfra
-        client = OpenAI(
-            api_key=os.getenv("DEEPINFRA_API_KEY"),
-            base_url="https://api.deepinfra.com/v1/openai"
-        )
-        
-        # 2. Define the model
-        MODEL_NAME = "meta-llama/Llama-3.3-70B-Instruct"
         record.pop('label', None)
         try:
             # Convert the dictionary into a formatted string for the LLM
             row_text = str(record)
             
             response = client.beta.chat.completions.parse(
-                model=MODEL_NAME,
+                model=cfg.model,
                 response_format=FraudResult,
                 messages=[
                     {
@@ -59,13 +48,13 @@ class LLMDetector(Detector):
                         "content": f"Order Details:\n{row_text}" 
                     }
                 ],
-                temperature=0.0, 
-                max_tokens=1000     
+                temperature=cfg.temperature,
+                max_tokens=1000
             )
             raw_test = response.choices[0].message.parsed
         
             return Decision(
-                orderID=record['order_id'],
+                orderId=record['order_id'],
                 isFraud=raw_test.isFraud,
                 confidence=raw_test.confidence,
                 reason=raw_test.reason,
@@ -73,4 +62,10 @@ class LLMDetector(Detector):
             )
                     
         except Exception as e:
-            return f"ERROR: {str(e)}"
+            return Decision(
+                orderId=record.get('order_id', 'unknown'),
+                isFraud=False,
+                confidence=0.0,
+                reason=f"ERROR: {e}",
+                detector=self.name,
+            )

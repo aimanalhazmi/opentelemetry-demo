@@ -10,6 +10,7 @@ import argparse
 import json
 from pathlib import Path
 
+import joblib
 import mlflow
 from imblearn.over_sampling import SMOTE
 from imblearn.pipeline import Pipeline
@@ -118,6 +119,12 @@ def main() -> None:
         registry.promoteChampion(cfg.mlflow["registered_model"], version,
                                  cfg.mlflow.get("champion_alias", "champion"))
         print(f"Registered {cfg.mlflow['registered_model']} v{version} as champion")
+
+        # Export the champion as a portable file so the serving container loads it
+        # directly (MODEL_PATH) without needing the mlflow registry at serve time.
+        servingPath = registry.projectRoot / "serving_model.joblib"
+        joblib.dump(fitted[best], servingPath)
+        print(f"Exported serving model -> {servingPath}")
         print(f"Reports -> {outDir}/")
 
 

@@ -13,7 +13,7 @@ Usage:
     GEMINI_API_KEY=your-key python -m fraud_detection_agent.run_local
 
     # Against DeepInfra instead of Gemini (see llm_backends.py):
-    LLM_PROVIDER=deepinfra DEEPINFRA_API_KEY=your-key python -m fraud_detection_agent.run_local
+    FRAUD_LLM_PROVIDER=deepinfra DEEPINFRA_API_KEY=your-key python -m fraud_detection_agent.run_local
 
     # Clean up the test DB afterwards
     rm -f fraud_test_reference.db*
@@ -47,11 +47,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-_PROVIDER = os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
+_PROVIDER = os.environ.get("FRAUD_LLM_PROVIDER", "gemini").strip().lower()
 _REQUIRED_KEY = {"gemini": "GEMINI_API_KEY", "deepinfra": "DEEPINFRA_API_KEY"}.get(_PROVIDER)
 if _REQUIRED_KEY and not os.environ.get(_REQUIRED_KEY):
     sys.exit(
-        f"Error: {_REQUIRED_KEY} is not set (LLM_PROVIDER={_PROVIDER}).\n"
+        f"Error: {_REQUIRED_KEY} is not set (FRAUD_LLM_PROVIDER={_PROVIDER}).\n"
         "Add it to a .env file or export it before running."
     )
 
