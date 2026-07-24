@@ -1,4 +1,6 @@
+import json
 import os
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -51,6 +53,42 @@ def active_detector():
     return os.environ.get("FRAUD_DETECTOR", "rule")
 
 
+def backend_url(detector):
+    default = f"http://fraud-{detector}:8000/score"
+    return os.environ.get(f"{detector.upper()}_SCORE_URL", default)
+
+
+def money(m):
+    m = m or {}
+    return float(m.get("units", 0)) + float(m.get("nanos", 0)) / 1e9
+
+
+def to_record(ctx):
+    items = ctx.order.get("items", [])
+    quantity = sum((i.get("item") or {}).get("quantity", 0) for i in items)
+    amount = sum(money(i.get("cost")) * (i.get("item") or {}).get("quantity", 0) for i in items)
+    address = ctx.order.get("shipping_address") or {}
+    return {
+        "order_id": ctx.order_id,
+        "amount": amount,
+        "quantity": quantity,
+        "country": address.get("country", "NA"),
+        "shipping_address": address.get("street_address", ""),
+        "transaction_hour": ctx.event_time.hour,
+        "event_time": ctx.event_time.isoformat(),
+    }
+
+
+def score(detector, record):
+    data = json.dumps(record).encode()
+    request = urllib.request.Request(
+        backend_url(detector), data=data,
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read())
+
+
 def main():
     consumer = Consumer({
         "bootstrap.servers": KAFKA_BROKER,
@@ -74,8 +112,12 @@ def main():
                 print(f"router: decode failed at offset {msg.offset()}: {e}", flush=True)
                 continue
 
-            print(f"router: order={ctx.order_id} user={ctx.user_id} "
-                  f"trace={ctx.trace_id} detector={active_detector()}", flush=True)
+            detector = active_detector()
+            try:
+                decision = score(detector, to_record(ctx))
+                print(f"router: order={ctx.order_id} detector={detector} verdict={decision}", flush=True)
+            except Exception as e:
+                print(f"router: scoring failed order={ctx.order_id} detector={detector}: {e}", flush=True)
     except KeyboardInterrupt:
         print("router: shutting down", flush=True)
     finally:

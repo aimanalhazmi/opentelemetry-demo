@@ -1,4 +1,6 @@
-from main import header, trace_id_from
+from datetime import datetime, timezone
+
+from main import OrderContext, backend_url, header, money, to_record, trace_id_from
 
 
 def test_header_and_trace():
@@ -7,3 +9,28 @@ def test_header_and_trace():
     assert header(headers, "missing") == ""
     assert trace_id_from(headers) == "abc123"
     assert trace_id_from([]) == ""
+
+
+def test_money():
+    assert money({"units": 5, "nanos": 500000000}) == 5.5
+    assert money(None) == 0.0
+
+
+def test_to_record():
+    ctx = OrderContext(
+        order={
+            "items": [{"item": {"quantity": 2}, "cost": {"units": 10, "nanos": 0}}],
+            "shipping_address": {"country": "US", "street_address": "1 A St"},
+        },
+        order_id="o1", user_id="u1", trace_id="t1",
+        event_time=datetime(2026, 1, 1, 3, tzinfo=timezone.utc),
+    )
+    record = to_record(ctx)
+    assert record["amount"] == 20.0
+    assert record["quantity"] == 2
+    assert record["country"] == "US"
+    assert record["transaction_hour"] == 3
+
+
+def test_backend_url():
+    assert backend_url("rule") == "http://fraud-rule:8000/score"
