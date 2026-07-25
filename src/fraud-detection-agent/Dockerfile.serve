@@ -1,7 +1,7 @@
 FROM python:3.11-slim
 WORKDIR /app
 # Build context is ./src so fraud_shared is reachable.
-# Install from requirements.txt so the score image matches the service's real
+# Install from requirements.txt so the serve image matches the service's real
 # dependencies (agent.py imports confluent-kafka at module load).
 COPY fraud-detection-agent/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt fastapi uvicorn

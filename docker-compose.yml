@@ -268,7 +268,7 @@ services:
     container_name: fraud-rule
     build:
       context: ./src
-      dockerfile: fraud-detection-rule-based/Dockerfile.score
+      dockerfile: fraud-detection-rule-based/Dockerfile.serve
     deploy:
       resources:
         limits:
@@ -338,7 +338,7 @@ services:
     container_name: fraud-llm
     build:
       context: ./src
-      dockerfile: fraud-detection-llm/Dockerfile.score
+      dockerfile: fraud-detection-llm/Dockerfile.serve
     deploy:
       resources:
         limits:
@@ -362,7 +362,7 @@ services:
     container_name: fraud-agent
     build:
       context: ./src
-      dockerfile: fraud-detection-agent/Dockerfile.score
+      dockerfile: fraud-detection-agent/Dockerfile.serve
     deploy:
       resources:
         limits:
