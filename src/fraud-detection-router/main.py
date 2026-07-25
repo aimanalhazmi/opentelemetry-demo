@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import urllib.request
 import zlib
 from dataclasses import dataclass
@@ -120,7 +121,53 @@ def score(detector, record):
         return json.loads(response.read())
 
 
+class _Noop:
+    def add(self, *a, **k):
+        pass
+
+    def record(self, *a, **k):
+        pass
+
+
+def setup_metrics():
+    """Verdict/failure/latency instruments exported via OTLP to the collector.
+
+    No-op when the OTel libs or the OTLP endpoint are absent, so local runs work.
+    """
+    if not os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        noop = _Noop()
+        return noop, noop, noop
+    from opentelemetry import metrics
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
+    from opentelemetry.sdk.resources import Resource
+
+    # Latency spans ms (rule) to tens of seconds (agent with tool rounds); the
+    # default buckets are too coarse to tell them apart, so set explicit ones.
+    latency_view = View(
+        instrument_name="fraud.scoring.duration",
+        aggregation=ExplicitBucketHistogramAggregation(
+            [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]
+        ),
+    )
+    resource = Resource.create({"service.name": os.environ.get("OTEL_SERVICE_NAME", "fraud-router")})
+    metrics.set_meter_provider(MeterProvider(
+        metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())],
+        resource=resource,
+        views=[latency_view],
+    ))
+    meter = metrics.get_meter("fraud-router")
+    return (
+        meter.create_counter("fraud.verdicts", description="Verdicts by detector and outcome"),
+        meter.create_counter("fraud.scoring.failures", description="Scoring failures by detector"),
+        meter.create_histogram("fraud.scoring.duration", unit="s", description="Scoring latency (seconds)"),
+    )
+
+
 def main():
+    verdicts, failures, duration = setup_metrics()
     consumer = Consumer({
         "bootstrap.servers": KAFKA_BROKER,
         "group.id": "fraud-detection-router",
@@ -144,11 +191,17 @@ def main():
                 continue
 
             detector = active_detector()
+            start = time.perf_counter()
             try:
                 decision = score(detector, enrich(to_record(ctx), ctx.user_id))
+                outcome = "fraud" if decision.get("isFraud") else "legit"
+                verdicts.add(1, {"detector": detector, "outcome": outcome})
                 print(f"router: order={ctx.order_id} detector={detector} verdict={decision}", flush=True)
             except Exception as e:
+                failures.add(1, {"detector": detector})
                 print(f"router: scoring failed order={ctx.order_id} detector={detector}: {e}", flush=True)
+            finally:
+                duration.record(time.perf_counter() - start, {"detector": detector})
     except KeyboardInterrupt:
         print("router: shutting down", flush=True)
     finally:

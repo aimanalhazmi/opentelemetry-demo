@@ -203,6 +203,8 @@ services:
       - ML_SCORE_URL=http://fraud-ml:8080/score
       - LLM_SCORE_URL=http://fraud-llm:8000/score
       - AGENT_SCORE_URL=http://fraud-agent:8000/score
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_HTTP}
+      - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
       - OTEL_SERVICE_NAME=fraud-router
     depends_on:
       kafka:
@@ -210,6 +212,8 @@ services:
       fraud-rule:
         condition: service_started
       flagd:
+        condition: service_started
+      otel-collector:
         condition: service_started
     logging: *logging
 
