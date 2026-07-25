@@ -298,6 +298,8 @@ services:
       - ML_SCORE_URL=http://fraud-ml:8080/score
       - LLM_SCORE_URL=http://fraud-llm:8000/score
       - AGENT_SCORE_URL=http://fraud-agent:8000/score
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_HTTP}
+      - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
       - OTEL_SERVICE_NAME=fraud-router
     depends_on:
       kafka:
@@ -306,6 +308,80 @@ services:
         condition: service_started
       flagd:
         condition: service_started
+      otel-collector:
+        condition: service_started
+    logging: *logging
+
+  # ML detector: FastAPI /score backed by the trained champion model.
+  fraud-ml:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-ml
+    container_name: fraud-ml
+    build:
+      context: ./src
+      dockerfile: fraud-detection-ml/Dockerfile
+    command: ["uvicorn", "fraud_detection.serve.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    deploy:
+      resources:
+        limits:
+          memory: 800M
+    restart: unless-stopped
+    environment:
+      - FEATURE_MODE=extended
+      - MODEL_PATH=serving_model.joblib
+      - OTEL_SERVICE_NAME=fraud-ml
+    logging: *logging
+
+  # LLM + agent detectors share one provider config (FRAUD_LLM_PROVIDER /
+  # FRAUD_LLM_MODEL / FRAUD_LLM_BASE_URL / keys), set in fraud-llm.env.
+  fraud-llm:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-llm
+    container_name: fraud-llm
+    build:
+      context: ./src
+      dockerfile: fraud-detection-llm/Dockerfile.score
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - FRAUD_LLM_PROVIDER=${FRAUD_LLM_PROVIDER}
+      - FRAUD_LLM_MODEL=${FRAUD_LLM_MODEL}
+      - FRAUD_LLM_BASE_URL=${FRAUD_LLM_BASE_URL}
+      - FRAUD_LLM_TEMPERATURE=${FRAUD_LLM_TEMPERATURE}
+      - FRAUD_LLM_API_KEY=${FRAUD_LLM_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - DEEPINFRA_API_KEY=${DEEPINFRA_API_KEY}
+      - OTEL_SERVICE_NAME=fraud-llm
+    logging: *logging
+
+  fraud-agent:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-fraud-agent
+    container_name: fraud-agent
+    build:
+      context: ./src
+      dockerfile: fraud-detection-agent/Dockerfile.score
+    deploy:
+      resources:
+        limits:
+          memory: 400M
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - FRAUD_LLM_PROVIDER=${FRAUD_LLM_PROVIDER}
+      - FRAUD_LLM_MODEL=${FRAUD_LLM_MODEL}
+      - FRAUD_LLM_BASE_URL=${FRAUD_LLM_BASE_URL}
+      - FRAUD_LLM_TEMPERATURE=${FRAUD_LLM_TEMPERATURE}
+      - FRAUD_LLM_API_KEY=${FRAUD_LLM_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - DEEPINFRA_API_KEY=${DEEPINFRA_API_KEY}
+      - REFERENCE_DB_PATH=/app/data/reference.db
+      - OTEL_SERVICE_NAME=fraud-agent
+    volumes:
+      - ./src/fraud-detection-agent/data:/app/data
     logging: *logging
 
 
@@ -1035,18 +1111,3 @@ services:
       retries: 10
     logging: *logging
 
- # Fraud Detection Agent
-  fraud-detection-agent:
-    image: fraud-detection-agent:latest
-    env_file:
-      - .env.LLM_baseline
-
-    build:
-      context: ./src/fraud-detection-agent
-    restart: on-failure
-    environment:
-      - KAFKA_BROKER=kafka:9092
-      - JAEGER_API_URL=http://jaeger:16686
-    depends_on:
-      kafka:
-        condition: service_started
