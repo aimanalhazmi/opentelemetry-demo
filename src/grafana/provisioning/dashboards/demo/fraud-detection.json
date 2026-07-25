@@ -1,0 +1,76 @@
+{
+  "uid": "fraud-detection",
+  "title": "Fraud Detection",
+  "tags": ["fraud", "cnae"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Verdicts / s by detector and outcome",
+      "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "expr": "sum by (detector, outcome) (rate(fraud_verdicts_total[5m]))",
+          "legendFormat": "{{detector}} / {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Scoring latency p95 (s) by detector",
+      "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "expr": "histogram_quantile(0.95, sum by (le, detector) (rate(fraud_scoring_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{detector}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Scoring failures / s by detector",
+      "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "expr": "sum by (detector) (rate(fraud_scoring_failures_total[5m]))",
+          "legendFormat": "{{detector}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total verdicts by detector",
+      "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "webstore-metrics" },
+          "expr": "sum by (detector) (fraud_verdicts_total)",
+          "legendFormat": "{{detector}}"
+        }
+      ]
+    }
+  ]
+}
